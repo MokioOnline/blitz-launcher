@@ -1,0 +1,98 @@
+# Publishes a release when a version tag is pushed:
+#
+#   git tag v0.4.0 && git push origin v0.4.0
+#
+# It builds the launcher for x86_64 and aarch64 Linux and attaches
+#   blitz-launcher-linux-x86_64.tar.gz   (+ .sha256)
+#   blitz-launcher-linux-aarch64.tar.gz  (+ .sha256)
+#   install.sh                           (the installer, stamped with this repository)
+# to the release. The same files serve both uses:
+#   * new users install with
+#       curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh | sh
+#   * installed launchers find the release by themselves, download it, check it and switch
+#     to it (see src/updater.rs).
+# Nothing needs to be configured: the build bakes in this repository's name and takes its
+# version number from the tag.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: aarch64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
+
+      - name: Build
+        env:
+          BLITZ_UPDATE_REPO: ${{ github.repository }}
+        run: |
+          export BLITZ_VERSION="${GITHUB_REF_NAME#v}"
+          echo "Building Blitz Launcher $BLITZ_VERSION for ${{ matrix.arch }}"
+          cargo build --release --locked
+          # the program must report the version of the tag, or updating would never settle
+          test "$(./target/release/blitz-launcher --version)" = "Blitz Launcher $BLITZ_VERSION"
+
+      - name: Package
+        run: |
+          name=blitz-launcher-linux-${{ matrix.arch }}.tar.gz
+          mkdir dist
+          cp target/release/blitz-launcher dist/
+          cp assets/logo.png dist/blitz-launcher.png
+          tar -C dist -czf "$name" blitz-launcher blitz-launcher.png
+          sha256sum "$name" > "$name.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blitz-launcher-${{ matrix.arch }}
+          path: |
+            blitz-launcher-linux-*.tar.gz
+            blitz-launcher-linux-*.tar.gz.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # the installer, with this repository's name filled in, so it never needs editing
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: install.sh
+          path: src
+
+      - name: Stamp the installer
+        run: sed "s|@REPO@|${{ github.repository }}|g" src/install.sh > dist/install.sh
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
