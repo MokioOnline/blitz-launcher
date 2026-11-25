@@ -1,3 +1,6 @@
+// no black console window behind the launcher on Windows (`--version` still prints when piped)
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod auth;
 mod builddeps;

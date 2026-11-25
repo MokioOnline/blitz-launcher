@@ -1,7 +1,8 @@
 //! Self-update from GitHub Releases.
 //!
 //! The launcher asks `releases/latest` of its repository for a newer version, downloads the
-//! Linux build (`blitz-launcher-linux-<arch>.tar.gz`), checks its SHA-256 and that it runs, and
+//! build for this system (`blitz-launcher-linux-<arch>.tar.gz`, or `blitz-launcher-windows-x86_64.zip`
+//! on Windows), checks its SHA-256 and that it runs, and
 //! keeps it in its own data folder (`updates/`). It never overwrites the installed program, so it
 //! works wherever the launcher is installed, even in a read-only place. The next start (or the
 //! "Restart now" button) jumps into the newer build.
@@ -34,8 +35,11 @@ pub const VERSION: &str = match option_env!("BLITZ_VERSION") {
 /// How often the launcher looks for a new release while it is open.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Name of the program inside the release archive.
+/// Base name of the program, used for the files kept in the data folder.
 const BINARY: &str = "blitz-launcher";
+
+/// File name of the program inside the release archive.
+const PROGRAM: &str = if cfg!(windows) { "blitz-launcher.exe" } else { "blitz-launcher" };
 
 /* ------------------------------------------------------------------ */
 /* Which repository, which version                                      */
@@ -96,6 +100,9 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 /// The release archive for this machine.
 fn asset_name() -> Option<String> {
+    if cfg!(target_os = "windows") {
+        return if cfg!(target_arch = "x86_64") { Some("blitz-launcher-windows-x86_64.zip".to_string()) } else { None };
+    }
     if !cfg!(target_os = "linux") {
         return None;
     }
@@ -189,35 +196,54 @@ fn read_current(root: &Path) -> Option<Current> {
     serde_json::from_slice(&b).ok()
 }
 
+/// The program inside a release archive (a .tar.gz on Linux, a .zip on Windows).
+#[cfg(not(windows))]
+fn read_program(archive: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    for e in ar.entries()? {
+        let mut e = e?;
+        let is_it = e.header().entry_type().is_file() && e.path()?.file_name().map_or(false, |n| n == PROGRAM);
+        if is_it {
+            let mut buf = Vec::new();
+            e.read_to_end(&mut buf)?;
+            return Ok(Some(buf));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn read_program(archive: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut zr = zip::ZipArchive::new(std::io::Cursor::new(archive))?;
+    for i in 0..zr.len() {
+        let mut f = zr.by_index(i)?;
+        let is_it = f.is_file() && Path::new(f.name()).file_name().map_or(false, |n| n == PROGRAM);
+        if is_it {
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf)?;
+            return Ok(Some(buf));
+        }
+    }
+    Ok(None)
+}
+
 /// Unpack the archive, check it, and make it the version to jump to.
 /// `run_check` runs the new program with `--version` first, to be sure it works here.
-fn stage(root: &Path, version: &str, targz: &[u8], sha256: Option<&str>, run_check: bool) -> Result<()> {
+fn stage(root: &Path, version: &str, archive: &[u8], sha256: Option<&str>, run_check: bool) -> Result<()> {
     if let Some(want) = sha256 {
-        let got = hex::encode(Sha256::digest(targz));
+        let got = hex::encode(Sha256::digest(archive));
         if !got.eq_ignore_ascii_case(want) {
             return Err(Error::new("the downloaded update is damaged (checksum does not match)"));
         }
     }
-    let mut program: Option<Vec<u8>> = None;
-    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(targz));
-    for e in ar.entries()? {
-        let mut e = e?;
-        let is_it = e.header().entry_type().is_file()
-            && e.path()?.file_name().map_or(false, |n| n == BINARY);
-        if is_it {
-            let mut buf = Vec::new();
-            e.read_to_end(&mut buf)?;
-            program = Some(buf);
-            break;
-        }
-    }
-    let program = program.ok_or_else(|| Error::new("the update does not contain the launcher program"))?;
+    let program = read_program(archive)?.ok_or_else(|| Error::new("the update does not contain the launcher program"))?;
     if program.is_empty() {
         return Err(Error::new("the update contains an empty program"));
     }
     let dir = updates_dir(root);
     fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".{}-{}.tmp", BINARY, version));
+    // (Windows only runs files that end in .exe)
+    let tmp = dir.join(format!(".{}-{}.tmp{}", BINARY, version, std::env::consts::EXE_SUFFIX));
     fs::write(&tmp, &program)?;
     #[cfg(unix)]
     {
@@ -232,7 +258,7 @@ fn stage(root: &Path, version: &str, targz: &[u8], sha256: Option<&str>, run_che
             return Err(Error::new("the downloaded update does not run on this computer"));
         }
     }
-    let file = format!("{}-{}", BINARY, version);
+    let file = format!("{}-{}{}", BINARY, version, std::env::consts::EXE_SUFFIX);
     fs::rename(&tmp, dir.join(&file))?;
     let cur = serde_json::to_vec(&Current { version: version.to_string(), file: file.clone() })?;
     let cur_tmp = dir.join(".current.json.tmp");
@@ -260,7 +286,7 @@ enum Outcome {
 
 /// Look for a newer release of `repo` and install it. `run_check` as in `stage`.
 fn check_and_stage(root: &Path, repo: &str, current: &str, api: &str, run_check: bool) -> Result<Outcome> {
-    let name = asset_name().ok_or_else(|| Error::new("updating itself is only available on Linux"))?;
+    let name = asset_name().ok_or_else(|| Error::new("updating itself is only available on Linux and Windows"))?;
     let rel: Release = http::get_json(&format!("{}/repos/{}/releases/latest", api, repo))?;
     let Some(found) = choose(&rel, &name, current)? else {
         return Ok(Outcome::UpToDate);
@@ -292,47 +318,59 @@ fn check_and_stage(root: &Path, repo: &str, current: &str, api: &str, run_check:
 /* Starting a newer version                                             */
 /* ------------------------------------------------------------------ */
 
+/// The newer program downloaded earlier, if this start should become it.
+fn jump_target(root: &Path) -> Option<PathBuf> {
+    if std::env::var_os("BLITZ_JUMPED").is_some() || std::env::var_os("BLITZ_NO_JUMP").is_some() {
+        return None;
+    }
+    let cur = read_current(root)?;
+    if !newer(&cur.version, VERSION) {
+        return None;
+    }
+    let path = updates_dir(root).join(&cur.file);
+    path.is_file().then_some(path)
+}
+
 /// Called first thing at startup: if a newer version was downloaded earlier, become it.
 pub fn maybe_jump(root: &Path) {
+    let Some(path) = jump_target(root) else { return };
+    // set so that the new program does not look for yet another one (no loops)
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        if std::env::var_os("BLITZ_JUMPED").is_some() || std::env::var_os("BLITZ_NO_JUMP").is_some() {
-            return;
-        }
-        let Some(cur) = read_current(root) else { return };
-        if !newer(&cur.version, VERSION) {
-            return;
-        }
-        let path = updates_dir(root).join(&cur.file);
-        if !path.is_file() {
-            return;
-        }
-        // set so that the new program does not look for yet another one (no loops)
         std::env::set_var("BLITZ_JUMPED", "1");
         let err = Command::new(&path).args(std::env::args_os().skip(1)).exec();
         eprintln!("could not start the updated launcher {}: {}", path.display(), err);
         std::env::remove_var("BLITZ_JUMPED");
     }
     #[cfg(not(unix))]
-    let _ = root;
+    {
+        // there is no exec here: start the newer program and end this one
+        match Command::new(&path).args(std::env::args_os().skip(1)).env("BLITZ_JUMPED", "1").spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => eprintln!("could not start the updated launcher {}: {}", path.display(), e),
+        }
+    }
 }
 
 /// Restart into the newer version. Only returns (with the reason) if that failed.
 pub fn restart() -> Option<String> {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return Some(e.to_string()),
+    };
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let exe = match std::env::current_exe() {
-            Ok(e) => e,
-            Err(e) => return Some(e.to_string()),
-        };
         let err = Command::new(exe).args(std::env::args_os().skip(1)).env_remove("BLITZ_JUMPED").exec();
         Some(err.to_string())
     }
     #[cfg(not(unix))]
     {
-        Some("restarting is only available on Linux".to_string())
+        match Command::new(exe).args(std::env::args_os().skip(1)).env_remove("BLITZ_JUMPED").spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => Some(e.to_string()),
+        }
     }
 }
 
