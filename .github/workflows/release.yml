@@ -2,9 +2,10 @@
 #
 #   git tag v0.4.0 && git push origin v0.4.0
 #
-# It builds the launcher for x86_64 and aarch64 Linux and attaches
+# It builds the launcher for x86_64 and aarch64 Linux, and for 64-bit Windows, and attaches
 #   blitz-launcher-linux-x86_64.tar.gz   (+ .sha256)
 #   blitz-launcher-linux-aarch64.tar.gz  (+ .sha256)
+#   blitz-launcher-windows-x86_64.zip    (+ .sha256)   (blitz-launcher.exe inside)
 #   install.sh                           (the installer, stamped with this repository)
 # to the release. The same files serve both uses:
 #   * new users install with
@@ -51,6 +52,7 @@ jobs:
       - name: Build
         env:
           BLITZ_UPDATE_REPO: ${{ github.repository }}
+          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
         run: |
           export BLITZ_VERSION="${GITHUB_REF_NAME#v}"
           echo "Building Blitz Launcher $BLITZ_VERSION for ${{ matrix.arch }}"
@@ -74,8 +76,49 @@ jobs:
             blitz-launcher-linux-*.tar.gz
             blitz-launcher-linux-*.tar.gz.sha256
 
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x86_64
+
+      - name: Build
+        shell: bash
+        env:
+          BLITZ_UPDATE_REPO: ${{ github.repository }}
+          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+        run: |
+          export BLITZ_VERSION="${GITHUB_REF_NAME#v}"
+          echo "Building Blitz Launcher $BLITZ_VERSION for Windows"
+          cargo build --release --locked
+          # the program must report the version of the tag, or updating would never settle
+          test "$(./target/release/blitz-launcher.exe --version | tr -d '\r')" = "Blitz Launcher $BLITZ_VERSION"
+
+      - name: Package
+        shell: bash
+        run: |
+          name=blitz-launcher-windows-x86_64.zip
+          mkdir dist
+          cp target/release/blitz-launcher.exe dist/
+          cd dist
+          7z a -tzip "../$name" blitz-launcher.exe
+          cd ..
+          sha256sum "$name" > "$name.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blitz-launcher-windows-x86_64
+          path: |
+            blitz-launcher-windows-*.zip
+            blitz-launcher-windows-*.zip.sha256
+
   release:
-    needs: build
+    needs: [build, build-windows]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
