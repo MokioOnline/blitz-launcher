@@ -1,20 +1,3 @@
-# Publishes a release when a version tag is pushed:
-#
-#   git tag v0.4.0 && git push origin v0.4.0
-#
-# It builds the launcher for x86_64 and aarch64 Linux, and for 64-bit Windows, and attaches
-#   blitz-launcher-linux-x86_64.tar.gz   (+ .sha256)
-#   blitz-launcher-linux-aarch64.tar.gz  (+ .sha256)
-#   blitz-launcher-windows-x86_64.zip    (+ .sha256)   (blitz-launcher.exe inside)
-#   install.sh                           (the installer, stamped with this repository)
-# to the release. The same files serve both uses:
-#   * new users install with
-#       curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh | sh
-#   * installed launchers find the release by themselves, download it, check it and switch
-#     to it (see src/updater.rs).
-# Nothing needs to be configured: the build bakes in this repository's name and takes its
-# version number from the tag.
-
 name: Release
 
 on:
