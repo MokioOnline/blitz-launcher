@@ -8,6 +8,7 @@ use std::time::Duration;
 use eframe::egui::{self, Align, Align2, Layout, Margin, Order, Sense, Stroke, TextureHandle};
 
 pub mod account;
+pub mod client_view;
 pub mod dialogs;
 pub mod images;
 pub mod library;
@@ -35,6 +36,15 @@ pub enum View {
     Packs,
     Account,
     Settings,
+    /// The Blitz Client pages (only reachable in client mode).
+    Client,
+}
+
+/// Whether Blitz shows the launcher or the in-game client.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Launcher,
+    Client,
 }
 
 /// Everything the screens may touch in one frame.
@@ -48,6 +58,10 @@ pub struct Cx<'a> {
 
 pub struct UiState {
     pub view: View,
+    pub mode: Mode,
+    /// Launcher page to return to when leaving client mode.
+    pub last_view: View,
+    pub client: client_view::ClientState,
     pub create: Option<CreateState>,
     pub edit: Option<EditState>,
     pub confirm: Option<ConfirmDlg>,
@@ -79,6 +93,9 @@ impl BlitzApp {
         let logo = cc.egui_ctx.load_texture("logo", color_image(&logo_img), egui::TextureOptions::LINEAR);
         let st = UiState {
             view: View::Library,
+            mode: Mode::Launcher,
+            last_view: View::Library,
+            client: client_view::ClientState::new(),
             create: None,
             edit: None,
             confirm: None,
@@ -337,6 +354,13 @@ fn draw_icon(p: &egui::Painter, kind: &str, x: f32, y: f32, col: egui::Color32) 
                 p.rect_filled(egui::Rect::from_min_size(pt(a, b), egui::vec2(4.0 * k, 4.0 * k)), 1.0, col);
             }
         }
+        "client" => {
+            // a lightning bolt, for Blitz
+            let pts = [(13., 2.), (5., 13.), (11., 13.), (10., 22.), (19., 10.), (13., 10.), (13., 2.)];
+            for i in 0..6 {
+                p.line_segment([pt(pts[i].0, pts[i].1), pt(pts[i + 1].0, pts[i + 1].1)], st);
+            }
+        }
         _ => {
             p.line_segment([pt(4., 7.), pt(14., 7.)], st);
             p.line_segment([pt(18., 7.), pt(20., 7.)], st);
@@ -407,6 +431,7 @@ fn head_texture(cx: &mut Cx) -> Option<TextureHandle> {
 
 fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
     let ctx = cx.ctx;
+    client_view::handle_shortcut(cx);
     let head = head_texture(cx);
     egui::SidePanel::left("side")
         .exact_width(232.0)
@@ -418,25 +443,35 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
                 .inner_margin(Margin::symmetric(14.0, 18.0)),
         )
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Image::new((cx.st.logo.id(), egui::vec2(42.0, 42.0))).rounding(21.0));
-                ui.label(bold("Blitz", 26.0).color(ACCENT));
-            });
+            client_view::draw_brand(ui, cx);
             ui.add_space(14.0);
-            if nav_item(ui, "library", "Library", matches!(cx.st.view, View::Library | View::Console)) {
-                cx.st.view = View::Library;
-                cx.st.console_id.clear();
-                cx.h.set_console("");
-            }
-            if nav_item(ui, "mods", "Browse mods", cx.st.view == View::Mods) {
-                mods_view::open_mods(cx, None);
-            }
-            if nav_item(ui, "packs", "Texture Packs", cx.st.view == View::Packs) {
-                let again = cx.st.view == View::Packs;
-                cx.st.view = View::Packs;
-                cx.st.console_id.clear();
-                cx.h.set_console("");
-                cx.st.packs.reset_view(again);
+            if cx.st.mode == Mode::Client {
+                use client_view::ClientTab;
+                let on = cx.st.view == View::Client;
+                if nav_item(ui, "client", "Overview", on && cx.st.client.tab == ClientTab::Overview) {
+                    cx.st.view = View::Client;
+                    cx.st.client.tab = ClientTab::Overview;
+                }
+                if nav_item(ui, "mods", "Modules", on && cx.st.client.tab == ClientTab::Modules) {
+                    cx.st.view = View::Client;
+                    cx.st.client.tab = ClientTab::Modules;
+                }
+            } else {
+                if nav_item(ui, "library", "Library", matches!(cx.st.view, View::Library | View::Console)) {
+                    cx.st.view = View::Library;
+                    cx.st.console_id.clear();
+                    cx.h.set_console("");
+                }
+                if nav_item(ui, "mods", "Browse mods", cx.st.view == View::Mods) {
+                    mods_view::open_mods(cx, None);
+                }
+                if nav_item(ui, "packs", "Texture Packs", cx.st.view == View::Packs) {
+                    let again = cx.st.view == View::Packs;
+                    cx.st.view = View::Packs;
+                    cx.st.console_id.clear();
+                    cx.h.set_console("");
+                    cx.st.packs.reset_view(again);
+                }
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 // account card
@@ -507,6 +542,7 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
                         View::Mods => mods_view::draw_mods(ui, cx, icons),
                         View::Account => account::draw_account(ui, cx),
                         View::Settings => settings_view::draw_settings(ui, cx),
+                        View::Client => client_view::draw_client(ui, cx),
                         _ => library::draw_library(ui, cx),
                     });
                     ui.add_space(40.0);
@@ -522,6 +558,7 @@ fn page_width(view: View) -> f32 {
         View::Mods | View::Packs => 1040.0,
         View::Account => 900.0,
         View::Settings => 700.0,
+        View::Client => 1040.0,
     }
 }
 
