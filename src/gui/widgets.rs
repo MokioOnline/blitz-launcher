@@ -1,0 +1,252 @@
+//! Small reusable widgets in the Blitz style.
+
+use eframe::egui::{self, Align, Color32, CursorIcon, Layout, Margin, Response, Rounding, Sense, Stroke, Ui, Vec2};
+
+use super::theme::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Primary,
+    Ghost,
+    Danger,
+    Stop,
+}
+
+fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, size: Vec2, small: bool) -> Response {
+    let (fill, stroke, txt) = match kind {
+        Kind::Primary => (VIOLET, Stroke::new(1.0_f32, rgb(0xa98bff)), Color32::WHITE),
+        Kind::Ghost => (rgba(0xffffff, 0.05), Stroke::new(1.0_f32, LINE), TEXT),
+        Kind::Danger => (Color32::TRANSPARENT, Stroke::new(1.0_f32, DANGER), DANGER),
+        Kind::Stop => (DANGER, Stroke::new(1.0_f32, DANGER), Color32::WHITE),
+    };
+    let (text, rounding) = if small { (med(label, 13.0), 10.0) } else { (bold(label, 14.0), 12.0) };
+    let b = egui::Button::new(text.color(txt)).fill(fill).stroke(stroke).rounding(rounding).min_size(size);
+    let r = ui.add_enabled(enabled, b);
+    if enabled {
+        r.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        r
+    }
+}
+
+/// The standard launcher button.
+pub fn btn(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, size: Vec2) -> Response {
+    button(ui, label, kind, enabled, size, false)
+}
+
+/// A smaller, lighter button for dense rows (instance cards).
+pub fn btn_small(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, size: Vec2) -> Response {
+    button(ui, label, kind, enabled, size, true)
+}
+
+/// A row of fixed-width buttons centred in the available width.
+/// Each item is `(label, kind, enabled, width)`; returns the index of the one clicked.
+pub fn button_row(ui: &mut Ui, height: f32, items: &[(&str, Kind, bool, f32)]) -> Option<usize> {
+    let gap = 10.0;
+    let total: f32 = items.iter().map(|b| b.3).sum::<f32>() + gap * items.len().saturating_sub(1) as f32;
+    let pad = ((ui.available_width() - total) / 2.0).max(0.0);
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.add_space((pad - gap).max(0.0));
+        for (i, (label, kind, enabled, w)) in items.iter().enumerate() {
+            if btn(ui, label, *kind, *enabled, egui::vec2(*w, height)).clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+/// The whole texture, for painting images.
+pub fn uv_full() -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
+}
+
+/// Centre a column of at most `max_w` pixels in the available width.
+/// `add` receives the column's width.
+pub fn centered<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui, f32) -> R) -> R {
+    let avail = ui.available_width();
+    let w = avail.min(max_w);
+    let pad = ((avail - w) / 2.0).max(0.0);
+    let spacing = ui.spacing().item_spacing;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(pad);
+        ui.allocate_ui_with_layout(egui::vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = spacing;
+            ui.set_width(w);
+            add(ui, w)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A thin red -> violet -> blue line in the Blitz logo colours, centred in the current layout.
+pub fn accent_rule(ui: &mut Ui, w: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 3.0), Sense::hover());
+    let n = 48;
+    let sw = rect.width() / n as f32;
+    for i in 0..n {
+        let t = (i as f32 + 0.5) / n as f32;
+        let col = if t < 0.5 { lerp(RED, VIOLET, t * 2.0) } else { lerp(VIOLET, BLUE, (t - 0.5) * 2.0) };
+        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + sw * i as f32, rect.top()), egui::vec2(sw + 0.6, 3.0));
+        ui.painter().rect_filled(r, 0.0, col);
+    }
+}
+
+/// Centred page title with a short accent line and an optional one-line subtitle.
+pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(4.0);
+        ui.label(bold(title, 32.0));
+        ui.add_space(2.0);
+        accent_rule(ui, 64.0);
+        if !subtitle.is_empty() {
+            ui.add_space(2.0);
+            ui.label(reg(subtitle, 14.0).color(MUTED));
+        }
+    });
+    ui.add_space(14.0);
+}
+
+/// How many `cell`-wide columns (separated by `gap`) fit in `w`, and the width they take together.
+pub fn grid_width(w: f32, cell: f32, gap: f32) -> (usize, f32) {
+    let cols = (((w + gap) / (cell + gap)) as usize).max(1);
+    (cols, cols as f32 * (cell + gap) - gap)
+}
+
+pub fn card_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(PANEL)
+        .rounding(Rounding::same(18.0))
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .inner_margin(Margin::same(20.0))
+}
+
+/// A bordered panel of the given outer width.
+pub fn panel<R>(ui: &mut Ui, width: f32, danger: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut f = card_frame();
+    if danger {
+        f = f.stroke(Stroke::new(1.0_f32, DANGER));
+    }
+    f.show(ui, |ui| {
+        ui.set_width((width - 42.0).max(100.0));
+        add(ui)
+    })
+    .inner
+}
+
+pub fn panel_title(ui: &mut Ui, title: &str, danger: bool) {
+    ui.label(bold(title, 16.0).color(if danger { DANGER } else { TEXT }));
+}
+
+pub fn hint(ui: &mut Ui, text: &str) {
+    ui.label(reg(text, 12.5).color(MUTED));
+}
+
+pub fn label(ui: &mut Ui, text: &str) {
+    ui.label(med(text, 14.0));
+}
+
+pub fn tag(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
+    egui::Frame::none()
+        .fill(bg)
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::symmetric(8.0, 3.0))
+        .show(ui, |ui| {
+            ui.label(reg(text, 12.0).color(fg));
+        });
+}
+
+pub fn field(ui: &mut Ui, text: &mut String, hint_text: &str, width: f32) -> Response {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(reg(hint_text, 14.0).color(MUTED))
+            .desired_width(width)
+            .margin(egui::vec2(12.0, 11.0))
+            .font(font_reg(14.0)),
+    )
+}
+
+pub fn num_field(ui: &mut Ui, text: &mut String, hint_text: &str, width: f32) -> Response {
+    let r = field(ui, text, hint_text, width);
+    text.retain(|c| c.is_ascii_digit());
+    if text.len() > 6 {
+        text.truncate(6);
+    }
+    r
+}
+
+pub fn progress(ui: &mut Ui, done: usize, total: usize) {
+    let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+    ui.add(
+        egui::ProgressBar::new(frac)
+            .desired_height(7.0)
+            .fill(VIOLET)
+            .animate(total == 0),
+    );
+}
+
+pub fn mb_text(n: i64) -> String {
+    if n >= 1024 {
+        if n % 1024 != 0 {
+            format!("{:.1} GB", n as f64 / 1024.0)
+        } else {
+            format!("{} GB", n / 1024)
+        }
+    } else {
+        format!("{} MB", n)
+    }
+}
+
+pub fn num_short(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{:.1}K", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+pub fn num_commas(n: i64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.fonts(|f| f.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x)
+}
+
+/// Shorten `s` with an ellipsis so it fits `w` pixels.
+pub fn fit(ui: &Ui, s: &str, font: egui::FontId, w: f32) -> String {
+    if text_width(ui, s, font.clone()) <= w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let t: String = chars[..n].iter().collect::<String>() + "…";
+        if text_width(ui, &t, font.clone()) <= w {
+            return t;
+        }
+    }
+    "…".to_string()
+}
+
+/// Keep at most `n` characters (not bytes) of `s`.
+pub fn clip(s: &mut String, n: usize) {
+    if s.chars().count() > n {
+        *s = s.chars().take(n).collect();
+    }
+}
