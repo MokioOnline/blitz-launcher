@@ -264,11 +264,12 @@ fn stage(root: &Path, version: &str, archive: &[u8], sha256: Option<&str>, run_c
     let cur_tmp = dir.join(".current.json.tmp");
     fs::write(&cur_tmp, cur)?;
     fs::rename(&cur_tmp, dir.join("current.json"))?;
-    // older downloads are no longer needed
+    // older downloads are no longer needed (but never the one that is running right now)
+    let running = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with(&format!("{}-", BINARY)) && n != file {
+            if n.starts_with(&format!("{}-", BINARY)) && n != file && Some(&n) != running.as_ref() {
                 let _ = fs::remove_file(e.path());
             }
         }
@@ -354,20 +355,34 @@ pub fn maybe_jump(root: &Path) {
 }
 
 /// Restart into the newer version. Only returns (with the reason) if that failed.
-pub fn restart() -> Option<String> {
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => return Some(e.to_string()),
+pub fn restart(root: &Path) -> Option<String> {
+    // Start the downloaded version directly. The program that is running now may already have
+    // been deleted or replaced, so its own path is not a safe thing to start.
+    let staged = read_current(root).map(|c| updates_dir(root).join(c.file)).filter(|p| p.is_file());
+    let (exe, jumped) = match staged {
+        Some(p) => (p, true),
+        None => match std::env::current_exe() {
+            // Linux adds " (deleted)" to the path of a program whose file was removed
+            Ok(e) => (PathBuf::from(e.to_string_lossy().trim_end_matches(" (deleted)")), false),
+            Err(e) => return Some(e.to_string()),
+        },
     };
+    let mut cmd = Command::new(exe);
+    cmd.args(std::env::args_os().skip(1));
+    if jumped {
+        cmd.env("BLITZ_JUMPED", "1");
+    } else {
+        cmd.env_remove("BLITZ_JUMPED");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let err = Command::new(exe).args(std::env::args_os().skip(1)).env_remove("BLITZ_JUMPED").exec();
+        let err = cmd.exec();
         Some(err.to_string())
     }
     #[cfg(not(unix))]
     {
-        match Command::new(exe).args(std::env::args_os().skip(1)).env_remove("BLITZ_JUMPED").spawn() {
+        match cmd.spawn() {
             Ok(_) => std::process::exit(0),
             Err(e) => Some(e.to_string()),
         }

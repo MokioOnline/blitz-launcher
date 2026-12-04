@@ -151,7 +151,7 @@ fn draw_update_banner(cx: &mut Cx) {
             });
         });
     if go {
-        if let Some(e) = crate::updater::restart() {
+        if let Some(e) = crate::updater::restart(&cx.h.app.root) {
             cx.h.toast(format!("Could not restart: {}", e), true);
         }
     }
