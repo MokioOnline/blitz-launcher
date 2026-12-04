@@ -95,7 +95,7 @@ impl BlitzApp {
             view: View::Library,
             mode: Mode::Launcher,
             last_view: View::Library,
-            client: client_view::ClientState::new(),
+            client: client_view::ClientState::load(&app.root),
             create: None,
             edit: None,
             confirm: None,
@@ -446,16 +446,7 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
             client_view::draw_brand(ui, cx);
             ui.add_space(14.0);
             if cx.st.mode == Mode::Client {
-                use client_view::ClientTab;
-                let on = cx.st.view == View::Client;
-                if nav_item(ui, "client", "Overview", on && cx.st.client.tab == ClientTab::Overview) {
-                    cx.st.view = View::Client;
-                    cx.st.client.tab = ClientTab::Overview;
-                }
-                if nav_item(ui, "mods", "Modules", on && cx.st.client.tab == ClientTab::Modules) {
-                    cx.st.view = View::Client;
-                    cx.st.client.tab = ClientTab::Modules;
-                }
+                client_view::draw_nav(ui, cx);
             } else {
                 if nav_item(ui, "library", "Library", matches!(cx.st.view, View::Library | View::Console)) {
                     cx.st.view = View::Library;
@@ -558,7 +549,7 @@ fn page_width(view: View) -> f32 {
         View::Mods | View::Packs => 1040.0,
         View::Account => 900.0,
         View::Settings => 700.0,
-        View::Client => 1040.0,
+        View::Client => 1120.0,
     }
 }
 
