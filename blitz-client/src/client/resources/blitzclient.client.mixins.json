@@ -1,0 +1,11 @@
+{
+	"required": false,
+	"package": "net.blitz.client.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"CameraMixin"
+	],
+	"injectors": {
+		"defaultRequire": 0
+	}
+}

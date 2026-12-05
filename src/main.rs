@@ -12,6 +12,7 @@ mod launch;
 mod mods;
 mod packs;
 mod profile;
+mod blitzclient;
 mod rustclient;
 mod updater;
 mod util;

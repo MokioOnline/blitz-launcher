@@ -4,7 +4,7 @@
 mod appearance;
 mod controls;
 mod crosshair;
-mod data;
+pub mod data;
 mod hud;
 mod modules;
 mod overview;
@@ -65,6 +65,7 @@ pub struct Ux {
     pub cross_anim: bool,
     pub cross_hit: bool,
     pub cross_zoom: bool,
+    last_pull: f64,
     last_json: String,
     path: PathBuf,
 }
@@ -97,16 +98,32 @@ impl ClientState {
                 cross_anim: false,
                 cross_hit: false,
                 cross_zoom: false,
+                last_pull: 0.0,
                 last_json,
                 path,
             },
         }
     }
 
-    /// Once per frame: apply the accent colour and save whenever something changed
-    /// (not while a slider or module is being dragged, so the disk is not hammered).
-    fn tick(&mut self, ctx: &egui::Context) {
+    /// Once per frame: apply the accent colour, save whenever something changed (not while a slider
+    /// or module is being dragged, so the disk is not hammered), and in client mode pick up
+    /// changes made in the in-game menu.
+    fn tick(&mut self, ctx: &egui::Context, h: &super::state::Handle, client_mode: bool) {
         set_acc(self.store.cfg().appearance.accent);
+        if client_mode {
+            let now = ctx.input(|i| i.time);
+            if now - self.ux.last_pull > 3.0 {
+                self.ux.last_pull = now;
+                if let Some(json) = h.app.client_pull() {
+                    if let Ok(mut c) = serde_json::from_str::<data::Config>(&json) {
+                        c.normalize();
+                        *self.store.cfg_mut() = c;
+                        h.toast("Applied the changes you made in game.", false);
+                    }
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        }
         if ctx.input(|i| i.pointer.any_down()) {
             return;
         }
@@ -235,7 +252,8 @@ pub fn draw_brand(ui: &mut Ui, cx: &mut Cx) {
 
 /// Ctrl+M flips between the two modes from anywhere. Also runs the per-frame client upkeep.
 pub fn handle_shortcut(cx: &mut Cx) {
-    cx.st.client.tick(cx.ctx);
+    let client_mode = cx.st.mode == Mode::Client;
+    cx.st.client.tick(cx.ctx, cx.h, client_mode);
     if cx.ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::M)) {
         let to = if cx.st.mode == Mode::Client { Mode::Launcher } else { Mode::Client };
         set_mode(cx, to);

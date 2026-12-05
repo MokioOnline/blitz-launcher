@@ -1,0 +1,29 @@
+{
+	"schemaVersion": 1,
+	"id": "blitzclient",
+	"version": "${version}",
+	"name": "Blitz Client",
+	"description": "The in-game side of Blitz: HUD modules, a custom crosshair, zoom and an in-game mod menu, configured from the Blitz launcher.",
+	"authors": [
+		"Blitz"
+	],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"net.blitz.client.BlitzClient"
+		]
+	},
+	"mixins": [
+		{
+			"config": "blitzclient.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.1",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

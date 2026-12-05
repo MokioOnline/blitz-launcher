@@ -5,6 +5,7 @@ use eframe::egui::{self, Sense, Stroke, Ui};
 use super::data::*;
 use super::ui::*;
 use super::ClientState;
+use crate::blitzclient;
 use crate::gui::theme::*;
 use crate::gui::widgets::*;
 use crate::gui::Cx;
@@ -76,6 +77,9 @@ fn list(ui: &mut Ui, cfg: &mut Config, ux: &mut super::Ux, w: f32) {
         p.circle_filled(egui::pos2(rect.left() + 18.0, rect.center().y), 4.0, tag_col);
         let name = fit(ui, d.name, font_bold(14.5), w - 130.0);
         p.text(egui::pos2(rect.left() + 34.0, rect.top() + 21.0), egui::Align2::LEFT_CENTER, name, font_bold(14.5), TEXT);
+        if !blitzclient::in_game(d.id) {
+            p.text(egui::pos2(rect.right() - 70.0, rect.center().y), egui::Align2::RIGHT_CENTER, "planned", font_med(11.5), AMBER);
+        }
         let desc = fit(ui, d.desc, font_reg(12.0), w - 130.0);
         p.text(egui::pos2(rect.left() + 34.0, rect.top() + 40.0), egui::Align2::LEFT_CENTER, desc, font_reg(12.0), MUTED);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -106,8 +110,14 @@ pub fn module_settings(ui: &mut Ui, mc: &mut ModuleCfg, d: &ModuleDef) -> bool {
     ui.horizontal(|ui| {
         ui.label(bold(d.name, 20.0));
         tag(ui, CATS[d.cat], with_alpha(acc(), 0.16), acc());
+        if !blitzclient::in_game(d.id) {
+            tag(ui, "Not in game yet", rgba(0xffc857, 0.16), AMBER);
+        }
     });
     ui.label(reg(d.desc, 13.0).color(MUTED));
+    if !blitzclient::in_game(d.id) {
+        ui.label(reg("You can set this up now; it takes effect once the client supports it.", 12.0).color(MUTED));
+    }
     ui.add_space(2.0);
     changed |= toggle_row(ui, "Enabled", "", &mut mc.enabled);
 

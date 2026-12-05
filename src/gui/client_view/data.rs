@@ -629,4 +629,34 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), MODULES.len());
     }
+
+    /// The in-game mod (blitz-client/) reads these exact field names. Renaming one here without
+    /// updating Config.java would silently break that setting in game.
+    #[test]
+    fn json_matches_what_the_game_mod_reads() {
+        let mut c = Config::default();
+        c.modules.get_mut("fps").unwrap().opts.insert("format".into(), 2.0);
+        let v: serde_json::Value = serde_json::to_value(&c).unwrap();
+        // optional dump so the Java side can be tested against the real thing
+        if let Ok(path) = std::env::var("BLITZ_DUMP_CONFIG") {
+            std::fs::write(path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        }
+        for k in ["accent", "text_color", "chroma", "chroma_speed", "hud_scale", "hud_opacity", "text_shadow", "bg", "bg_color", "bg_opacity", "padding", "border", "border_color", "border_width"] {
+            assert!(v["appearance"].get(k).is_some(), "appearance.{k}");
+        }
+        assert_eq!(v["appearance"]["text_color"].as_array().unwrap().len(), 3);
+        for k in ["enabled", "style", "color", "opacity", "size", "thickness", "gap", "t_shape", "center_dot", "dot_size", "outline", "outline_color", "outline_width", "dynamic", "dynamic_amount", "hit_flash", "hit_color"] {
+            assert!(v["crosshair"].get(k).is_some(), "crosshair.{k}");
+        }
+        for id in ["fps", "cps", "coords", "direction", "clock", "memory", "speed", "day", "armor", "potions", "combo", "reach", "keystrokes", "sprint", "zoom"] {
+            let m = &v["modules"][id];
+            for k in ["enabled", "x", "y", "scale", "opacity", "custom_color", "color", "bg", "shadow", "opts"] {
+                assert!(m.get(k).is_some(), "modules.{id}.{k}");
+            }
+        }
+        assert_eq!(v["modules"]["fps"]["opts"]["format"].as_f64(), Some(2.0));
+        for k in ["menu", "zoom", "sprint"] {
+            assert!(v["keys"][k].is_string(), "keys.{k}");
+        }
+    }
 }

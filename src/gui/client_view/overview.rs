@@ -7,27 +7,43 @@ use super::ui::*;
 use super::{ClientState, ClientTab};
 use crate::gui::theme::*;
 use crate::gui::widgets::*;
+use crate::blitzclient;
 use crate::gui::{Cx, Mode};
 
 pub fn draw(ui: &mut Ui, cx: &mut Cx) {
     page_header(ui, "Blitz Client", "A lightweight in-game client with the tools you actually use.");
     let mut go_launcher = false;
     let mut goto: Option<ClientTab> = None;
+    let mut play: Option<String> = None;
+    let mut stop: Option<String> = None;
+    // where the game is: the "Blitz Client" instance, if it exists yet
+    let ci = cx.snap.instances.iter().find(|v| blitzclient::is_client_instance(&v.inst)).cloned();
+    let play_state = PlayState {
+        state: ci.as_ref().map(|v| v.status.state.clone()).unwrap_or_else(|| "idle".into()),
+        phase: ci.as_ref().map(|v| v.status.phase.clone()).unwrap_or_default(),
+        done: ci.as_ref().map(|v| v.status.done).unwrap_or(0),
+        total: ci.as_ref().map(|v| v.status.total).unwrap_or(0),
+        err: ci.as_ref().map(|v| v.status.err.clone()).unwrap_or_default(),
+        id: ci.as_ref().map(|v| v.inst.id.clone()),
+        busy_setup: blitzclient::launching(),
+        signed_in: cx.h.app.signed_in(),
+    };
     {
         let ClientState { store, ux } = &mut cx.st.client;
         let w = ui.available_width();
         let cw = w.min(860.0);
         centered(ui, cw, |ui, w| {
-            hero(ui, w, &mut goto, &mut go_launcher);
+            let json = serde_json::to_string_pretty(store.cfg()).unwrap_or_default();
+            hero(ui, w, &play_state, &json, &mut play, &mut stop, &mut goto, &mut go_launcher);
             ui.add_space(16.0);
 
             // stats
             let cfg = store.cfg();
             let gap = 14.0;
             let sw = ((w - gap * 3.0) / 4.0).floor();
-            let enabled = cfg.enabled_count();
+            let live_on = blitzclient::IN_GAME.iter().filter(|id| cfg.modules.get(**id).map(|m| m.enabled).unwrap_or(false)).count();
             let vals = [
-                ("Modules on", format!("{} / {}", enabled, MODULES.len()), GREEN),
+                ("Modules on", format!("{} / {}", live_on, blitzclient::IN_GAME.len()), GREEN),
                 ("Profile", store.profiles[store.active].name.clone(), acc()),
                 ("FPS limit", FPS_CAPS[cfg.perf.fps_cap.min(7)].to_string(), AMBER),
                 ("Crosshair", if cfg.crosshair.enabled { CROSS_STYLES[cfg.crosshair.style.min(4)].to_string() } else { "Off".into() }, ACCENT),
@@ -98,6 +114,15 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
             });
         });
     }
+    if let Some(json) = play {
+        cx.h.act(move |app| app.launch_client(&json));
+    }
+    if let Some(id) = stop {
+        cx.h.act(move |app| {
+            app.stop(&id);
+            Ok(())
+        });
+    }
     if let Some(t) = goto {
         cx.st.client.ux.tab = t;
     }
@@ -106,8 +131,22 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
     }
 }
 
-fn hero(ui: &mut Ui, w: f32, goto: &mut Option<ClientTab>, go_launcher: &mut bool) {
+struct PlayState {
+    state: String,
+    phase: String,
+    done: usize,
+    total: usize,
+    err: String,
+    id: Option<String>,
+    busy_setup: bool,
+    signed_in: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<String>, stop: &mut Option<String>, goto: &mut Option<ClientTab>, go_launcher: &mut bool) {
     let top = ui.cursor().top();
+    let running = ps.state == "running";
+    let busy = ps.busy_setup || ps.state == "installing";
     let resp = egui::Frame::none()
         .fill(PANEL)
         .rounding(20.0)
@@ -116,30 +155,68 @@ fn hero(ui: &mut Ui, w: f32, goto: &mut Option<ClientTab>, go_launcher: &mut boo
         .show(ui, |ui| {
             ui.set_width((w - 54.0).max(100.0));
             ui.horizontal(|ui| {
-                tag(ui, "IN DEVELOPMENT", with_alpha(acc(), 0.16), acc());
-                tag(ui, "Preview", rgba(0x8b5cf6, 0.18), ACCENT);
+                tag(ui, "BETA", with_alpha(acc(), 0.16), acc());
+                tag(ui, &format!("Minecraft {}", blitzclient::MC), rgba(0x8b5cf6, 0.18), ACCENT);
+                if running {
+                    tag(ui, "RUNNING", rgba(0x59e0a0, 0.18), GREEN);
+                }
             });
             ui.add_space(8.0);
             ui.label(bold("Play with Blitz Client", 26.0));
             ui.add_space(2.0);
             ui.label(
                 reg(
-                    "Client mode is the in-game side of Blitz. Set up your HUD, crosshair, keys and video \
-                     options here; your launcher, instances and account stay exactly where they are. \
-                     Flip back any time with the switch at the top left or Ctrl+M.",
+                    "Launches Minecraft with the Blitz Client mod: your HUD, crosshair and zoom, and an in-game menu \
+                     (default key Insert) to switch modules on and off. Fine-tuning lives here in the launcher.",
                     14.0,
                 )
                 .color(MUTED),
             );
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if abtn(ui, "Edit my HUD", Kind::Primary, egui::vec2(160.0, 44.0)).clicked() {
+                if running {
+                    if btn(ui, "Stop game", Kind::Danger, true, egui::vec2(160.0, 44.0)).clicked() {
+                        *stop = ps.id.clone();
+                    }
+                } else if busy {
+                    btn(ui, "Setting up…", Kind::Ghost, false, egui::vec2(160.0, 44.0));
+                } else if abtn(ui, "Play", Kind::Primary, egui::vec2(160.0, 44.0)).clicked() {
+                    *play = Some(json.to_string());
+                }
+                if btn(ui, "Edit my HUD", Kind::Ghost, true, egui::vec2(140.0, 44.0)).clicked() {
                     *goto = Some(ClientTab::Hud);
                 }
                 if btn(ui, "Back to Launcher", Kind::Ghost, true, egui::vec2(170.0, 44.0)).clicked() {
                     *go_launcher = true;
                 }
             });
+            // what is happening right now
+            if busy {
+                ui.add_space(12.0);
+                let phase = if ps.phase.is_empty() { "Getting ready" } else { ps.phase.as_str() };
+                ui.label(med(phase, 13.0).color(TEXT));
+                let frac = if ps.total > 0 { (ps.done as f32 / ps.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+                ui.painter().rect_filled(r, 3.0, FIELD_BG);
+                let fill = if ps.total > 0 {
+                    egui::Rect::from_min_size(r.min, egui::vec2(r.width() * frac, r.height()))
+                } else {
+                    // no known total: a bar that sweeps back and forth
+                    let t = (ui.input(|i| i.time) * 0.8).sin() as f32 * 0.5 + 0.5;
+                    egui::Rect::from_min_size(egui::pos2(r.left() + (r.width() - 90.0).max(0.0) * t, r.top()), egui::vec2(90.0_f32.min(r.width()), r.height()))
+                };
+                ui.painter().rect_filled(fill, 3.0, acc());
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            } else if !ps.err.is_empty() {
+                ui.add_space(10.0);
+                ui.label(reg(&ps.err, 13.0).color(rgb(0xff7b96)));
+            } else if !ps.signed_in {
+                ui.add_space(10.0);
+                hint(ui, "Sign in on the Account page to play.");
+            } else if ps.id.is_none() {
+                ui.add_space(10.0);
+                hint(ui, "The first launch downloads Minecraft, Java and Fabric, so it takes a few minutes.");
+            }
         });
     let r = resp.response.rect;
     let n = 64;

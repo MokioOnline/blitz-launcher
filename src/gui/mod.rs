@@ -9,6 +9,9 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Order, Sense, Stroke, Te
 
 pub mod account;
 pub mod client_view;
+/// The client module table, for code outside the GUI (tests).
+#[cfg(test)]
+pub use client_view::data as client_view_defs;
 pub mod dialogs;
 pub mod images;
 pub mod library;
