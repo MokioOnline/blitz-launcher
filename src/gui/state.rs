@@ -20,6 +20,8 @@ pub struct Shared {
     pub auth: AuthState,
     pub started: bool,
     pub instances: Vec<InstView>,
+    /// The Blitz Client instance. Kept apart from `instances` so it never shows up in the launcher's lists.
+    pub client: Option<InstView>,
     pub settings: Settings,
     pub data_dir: String,
     pub versions: Arc<Vec<(String, String)>>,
@@ -36,6 +38,7 @@ pub struct Shared {
 pub struct Snap {
     pub auth: AuthState,
     pub instances: Vec<InstView>,
+    pub client: Option<InstView>,
     pub settings: Settings,
     pub data_dir: String,
     pub versions: Arc<Vec<(String, String)>>,
@@ -59,6 +62,7 @@ impl Handle {
             auth: AuthState::default(),
             started: false,
             instances: Vec::new(),
+            client: None,
             settings,
             data_dir,
             versions: Arc::new(Vec::new()),
@@ -90,11 +94,13 @@ impl Handle {
     }
 
     pub fn refresh(&self) {
-        let views = self.app.inst_views();
+        let (clients, views): (Vec<InstView>, Vec<InstView>) =
+            self.app.inst_views().into_iter().partition(|v| crate::blitzclient::is_client_instance(&v.inst));
         let settings = self.app.settings();
         {
             let mut s = self.sh.lock().unwrap();
             s.instances = views;
+            s.client = clients.into_iter().next();
             s.settings = settings;
         }
         self.repaint();
@@ -186,6 +192,7 @@ impl Handle {
         Snap {
             auth: s.auth.clone(),
             instances: s.instances.clone(),
+            client: s.client.clone(),
             settings: s.settings.clone(),
             data_dir: s.data_dir.clone(),
             versions: s.versions.clone(),
@@ -210,6 +217,7 @@ impl Handle {
                 if !a.signed_in && s.started {
                     s.started = false;
                     s.instances.clear();
+                    s.client = None;
                     s.profile = None;
                     s.versions = Arc::new(Vec::new());
                 }
@@ -222,7 +230,10 @@ impl Handle {
                 }
                 h.refresh();
                 wait = Duration::from_millis(2500);
-                let busy = h.sh.lock().unwrap().instances.iter().any(|i| i.status.state != "idle");
+                let busy = {
+                    let s = h.sh.lock().unwrap();
+                    s.instances.iter().chain(s.client.iter()).any(|i| i.status.state != "idle")
+                };
                 if busy {
                     wait = Duration::from_millis(600);
                 }

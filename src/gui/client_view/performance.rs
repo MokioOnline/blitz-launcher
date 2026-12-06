@@ -5,6 +5,7 @@ use eframe::egui::{self, Sense, Ui};
 use super::data::*;
 use super::ui::*;
 use super::ClientState;
+use crate::blitzclient::{self, OptKind, OptMod, OptStatus, OPT_MODS, RENDERER_LABELS};
 use crate::gui::theme::*;
 use crate::gui::widgets::*;
 use crate::gui::Cx;
@@ -22,11 +23,14 @@ fn load(p: &Perf) -> f32 {
 
 pub fn draw(ui: &mut Ui, cx: &mut Cx) {
     page_header(ui, "Performance", "Trade visuals for frames, or the other way round.");
-    let ClientState { store, .. } = &mut cx.st.client;
-    let p = &mut store.cfg_mut().perf;
+    let ClientState { store, ux } = &mut cx.st.client;
+    let cfg = store.cfg_mut();
     let w = ui.available_width();
     let cw = w.min(760.0);
     centered(ui, cw, |ui, cw| {
+        optimization_panel(ui, cw, &mut cfg.optimize, ux.vulkan, &ux.opt_report);
+        ui.add_space(12.0);
+        let p = &mut cfg.perf;
         panel(ui, cw, false, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
             panel_title(ui, "Presets", false);
@@ -104,4 +108,87 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
             toggle_row(ui, "View bobbing", "", &mut p.view_bobbing);
         });
     });
+}
+
+fn status_of<'a>(report: &'a [OptStatus], key: &str) -> Option<&'a OptStatus> {
+    report.iter().find(|r| r.key == key)
+}
+
+/// Which optimization mods get installed, and what happened to each at the last launch.
+fn optimization_panel(ui: &mut Ui, w: f32, o: &mut blitzclient::Optimize, vulkan: bool, report: &[OptStatus]) {
+    panel(ui, w, false, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+        panel_title(ui, "Optimization mods", false);
+        hint(ui, &format!("Installed for you the first time you press Play, for Minecraft {}.", blitzclient::MC));
+        toggle_row(ui, "Install optimization mods", "Faster rendering, less memory, smoother gameplay.", &mut o.enabled);
+        if !o.enabled {
+            hint(ui, "With this off, the game runs without them and anything installed earlier is removed on the next Play.");
+            return;
+        }
+
+        let auto = if vulkan { "Vulkan (VulkanMod)" } else { "Sodium" };
+        let desc = format!("Automatic uses {} on this computer.", auto);
+        choice_row(ui, "Renderer", &desc, &mut o.renderer, &RENDERER_LABELS);
+        match blitzclient::resolved_renderer(o, vulkan) {
+            blitzclient::Renderer::Vulkan => {
+                if vulkan {
+                    hint(ui, "VulkanMod replaces Minecraft's renderer with a Vulkan one. Pick Sodium if the game fails to start.");
+                } else {
+                    ui.label(reg("No Vulkan was found on this computer, so VulkanMod may fail to start. Pick Sodium to be safe.", 12.0).color(AMBER));
+                }
+            }
+            blitzclient::Renderer::Sodium => hint(ui, "Sodium is the standard fast renderer and works on any graphics card."),
+            blitzclient::Renderer::Vanilla => hint(ui, "Minecraft's own renderer, with only the mods below."),
+        }
+        render_status(ui, o, vulkan, report);
+
+        divider(ui);
+        section(ui, "Mods");
+        for m in OPT_MODS.iter().filter(|m| !matches!(m.kind, OptKind::Renderer(_))) {
+            let default = matches!(m.kind, OptKind::Core);
+            let mut on = o.mods.get(m.key).copied().unwrap_or(default);
+            let title = if matches!(m.kind, OptKind::Experimental) { format!("{} (experimental)", m.name) } else { m.name.to_string() };
+            if toggle_row(ui, &title, m.desc, &mut on) {
+                if on == default {
+                    o.mods.remove(m.key);
+                } else {
+                    o.mods.insert(m.key.to_string(), on);
+                }
+            }
+            if on {
+                if let Some(st) = status_of(report, m.key) {
+                    if st.state == "unavailable" {
+                        ui.label(reg(&format!("Not installed: {}", short_reason(m, &st.detail)), 12.0).color(AMBER));
+                    }
+                }
+            }
+        }
+        hint(ui, "Mods without a build for this Minecraft version are skipped, and the game still starts.");
+    });
+}
+
+/// A one-line reason a mod was skipped.
+fn short_reason(m: &OptMod, detail: &str) -> String {
+    if detail.contains("no version of this mod works") {
+        format!("{} has no build for Minecraft {} yet.", m.name, blitzclient::MC)
+    } else {
+        format!("{} could not be downloaded.", m.name)
+    }
+}
+
+/// After a launch: say whether the chosen renderer actually got installed.
+fn render_status(ui: &mut Ui, o: &blitzclient::Optimize, vulkan: bool, report: &[OptStatus]) {
+    let r = blitzclient::resolved_renderer(o, vulkan);
+    let key = match r {
+        blitzclient::Renderer::Vulkan => "vulkanmod",
+        blitzclient::Renderer::Sodium => "sodium",
+        blitzclient::Renderer::Vanilla => return,
+    };
+    if let (Some(st), Some(m)) = (status_of(report, key), OPT_MODS.iter().find(|m| m.key == key)) {
+        match st.state.as_str() {
+            "installed" => ui.label(reg(&format!("{} is installed.", m.name), 12.0).color(GREEN)),
+            "unavailable" => ui.label(reg(&format!("Not installed: {}", short_reason(m, &st.detail)), 12.0).color(AMBER)),
+            _ => return,
+        };
+    }
 }

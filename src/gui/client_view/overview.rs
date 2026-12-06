@@ -16,8 +16,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
     let mut goto: Option<ClientTab> = None;
     let mut play: Option<String> = None;
     let mut stop: Option<String> = None;
+    let mut log: Option<String> = None;
     // where the game is: the "Blitz Client" instance, if it exists yet
-    let ci = cx.snap.instances.iter().find(|v| blitzclient::is_client_instance(&v.inst)).cloned();
+    let ci = cx.snap.client.clone();
     let play_state = PlayState {
         state: ci.as_ref().map(|v| v.status.state.clone()).unwrap_or_else(|| "idle".into()),
         phase: ci.as_ref().map(|v| v.status.phase.clone()).unwrap_or_default(),
@@ -27,6 +28,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
         id: ci.as_ref().map(|v| v.inst.id.clone()),
         busy_setup: blitzclient::launching(),
         signed_in: cx.h.app.signed_in(),
+        optimization: optimization_summary(&cx.st.client.ux.opt_report),
     };
     {
         let ClientState { store, ux } = &mut cx.st.client;
@@ -34,7 +36,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
         let cw = w.min(860.0);
         centered(ui, cw, |ui, w| {
             let json = serde_json::to_string_pretty(store.cfg()).unwrap_or_default();
-            hero(ui, w, &play_state, &json, &mut play, &mut stop, &mut goto, &mut go_launcher);
+            hero(ui, w, &play_state, &json, &mut play, &mut stop, &mut log, &mut goto, &mut go_launcher);
             ui.add_space(16.0);
 
             // stats
@@ -117,6 +119,11 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx) {
     if let Some(json) = play {
         cx.h.act(move |app| app.launch_client(&json));
     }
+    if let Some(id) = log {
+        cx.st.console_id = id.clone();
+        cx.h.set_console(&id);
+        cx.st.view = crate::gui::View::Console;
+    }
     if let Some(id) = stop {
         cx.h.act(move |app| {
             app.stop(&id);
@@ -140,10 +147,11 @@ struct PlayState {
     id: Option<String>,
     busy_setup: bool,
     signed_in: bool,
+    optimization: String,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<String>, stop: &mut Option<String>, goto: &mut Option<ClientTab>, go_launcher: &mut bool) {
+fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<String>, stop: &mut Option<String>, log: &mut Option<String>, goto: &mut Option<ClientTab>, go_launcher: &mut bool) {
     let top = ui.cursor().top();
     let running = ps.state == "running";
     let busy = ps.busy_setup || ps.state == "installing";
@@ -189,6 +197,9 @@ fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<Strin
                 if btn(ui, "Back to Launcher", Kind::Ghost, true, egui::vec2(170.0, 44.0)).clicked() {
                     *go_launcher = true;
                 }
+                if ps.id.is_some() && btn(ui, "Game log", Kind::Ghost, true, egui::vec2(110.0, 44.0)).clicked() {
+                    *log = ps.id.clone();
+                }
             });
             // what is happening right now
             if busy {
@@ -215,7 +226,11 @@ fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<Strin
                 hint(ui, "Sign in on the Account page to play.");
             } else if ps.id.is_none() {
                 ui.add_space(10.0);
-                hint(ui, "The first launch downloads Minecraft, Java and Fabric, so it takes a few minutes.");
+                hint(ui, "The first launch downloads Minecraft, Java, Fabric and the optimization mods, so it takes a few minutes.");
+            }
+            if !busy && ps.err.is_empty() && !ps.optimization.is_empty() {
+                ui.add_space(6.0);
+                hint(ui, &ps.optimization);
             }
         });
     let r = resp.response.rect;
@@ -226,6 +241,23 @@ fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<Strin
         let col = if t < 0.5 { lerp(RED, VIOLET, t * 2.0) } else { lerp(VIOLET, BLUE, (t - 0.5) * 2.0) };
         let seg = egui::Rect::from_min_size(egui::pos2(r.left() + 20.0 + sw * i as f32, top), egui::vec2(sw + 0.6, 2.5));
         ui.painter().rect_filled(seg, 0.0, col);
+    }
+}
+
+/// One line about the optimization mods after the last launch.
+fn optimization_summary(report: &[blitzclient::OptStatus]) -> String {
+    if report.is_empty() {
+        return String::new();
+    }
+    let ready = report.iter().filter(|r| r.state == "installed").count();
+    let missing = report.iter().filter(|r| r.state == "unavailable").count();
+    if ready == 0 && missing == 0 {
+        return "Optimization mods are off.".to_string();
+    }
+    if missing == 0 {
+        format!("{} optimization mods ready.", ready)
+    } else {
+        format!("{} optimization mods ready; {} not available for Minecraft {} (see Performance).", ready, missing, blitzclient::MC)
     }
 }
 

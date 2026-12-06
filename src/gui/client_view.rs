@@ -65,6 +65,10 @@ pub struct Ux {
     pub cross_anim: bool,
     pub cross_hit: bool,
     pub cross_zoom: bool,
+    /// What the last launch did with each optimization mod (refreshed while in client mode).
+    pub opt_report: Vec<crate::blitzclient::OptStatus>,
+    /// Whether this computer has a Vulkan loader (decides what "Automatic" renderer means).
+    pub vulkan: bool,
     last_pull: f64,
     last_json: String,
     path: PathBuf,
@@ -98,6 +102,8 @@ impl ClientState {
                 cross_anim: false,
                 cross_hit: false,
                 cross_zoom: false,
+                opt_report: Vec::new(),
+                vulkan: crate::blitzclient::vulkan_supported(),
                 last_pull: 0.0,
                 last_json,
                 path,
@@ -114,6 +120,7 @@ impl ClientState {
             let now = ctx.input(|i| i.time);
             if now - self.ux.last_pull > 3.0 {
                 self.ux.last_pull = now;
+                self.ux.opt_report = h.app.client_report();
                 if let Some(json) = h.app.client_pull() {
                     if let Ok(mut c) = serde_json::from_str::<data::Config>(&json) {
                         c.normalize();

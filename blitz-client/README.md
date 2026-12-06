@@ -1,19 +1,44 @@
 # Blitz Client (in-game mod)
 
-The in-game side of Blitz: a [Fabric](https://fabricmc.net) mod for **Minecraft 26.1** that draws the HUD
+The in-game side of Blitz: a [Fabric](https://fabricmc.net) mod for **Minecraft 26.1.2** that draws the HUD
 modules, a custom crosshair and zoom, and adds an in-game menu to switch modules on and off.
 It is configured from the Blitz launcher's **Client mode**, which also installs and launches it.
 
 ## How it fits together
 
-* The launcher's client mode keeps a normal Fabric instance called **Blitz Client**.
+* The launcher's client mode keeps a normal Fabric instance called **Blitz Client**. It is hidden from the
+  launcher's instance list and only appears in client mode.
   Pressing **Play** creates it the first time, installs Fabric API and this mod's jar,
   writes your client settings to `config/blitzclient.json` inside the instance, and starts the game.
 * The mod reads that file (and reloads it if it changes). Switching a module in the in-game menu
   writes the same file; the launcher picks the change up and updates its own settings.
-* The jar is built by the release workflow and published as `blitz-client.jar` (+ `.sha256`) on each
-  release. The launcher downloads it and refuses to install it if the checksum does not match.
-  For development, a `blitz-client.jar` placed in the Blitz data folder is used instead.
+* The release workflow builds this mod first and compiles the jar **into the launcher** (see `build.rs`),
+  so pressing Play never depends on a separate download. If a launcher build has no embedded jar, it falls
+  back to downloading `blitz-client.jar` from the latest release and refuses it unless its `.sha256`
+  matches. For development, a `blitz-client.jar` placed in the Blitz data folder wins over both.
+* If the mod ever fails to build, the launcher itself still releases; Play then explains what is missing.
+
+## Optimization mods
+
+Pressing Play also installs a set of well-known optimization mods, chosen to work together on 26.1.2
+(configurable on client mode's **Performance** page):
+
+| Mod | Role | Default |
+|-----|------|---------|
+| [VulkanMod](https://modrinth.com/mod/vulkanmod) | Vulkan renderer with much faster chunk loading (the original project, not a fork) | on when the computer has Vulkan |
+| [Sodium](https://modrinth.com/mod/sodium) | Standard fast renderer | used instead of VulkanMod when there is no Vulkan |
+| [Lithium](https://modrinth.com/mod/lithium) | Game logic | on |
+| [FerriteCore](https://modrinth.com/mod/ferrite-core) | Memory | on |
+| [ModernFix](https://modrinth.com/mod/modernfix) | Startup, memory, fixes | on |
+| [Entity Culling](https://modrinth.com/mod/entityculling) | Skip hidden entities | on |
+| [More Culling](https://modrinth.com/mod/moreculling) | Skip hidden block faces | on |
+| [Krypton](https://modrinth.com/mod/krypton) | Network stack | on |
+| [C2ME](https://modrinth.com/mod/c2me-fabric) | Multi-core chunk generation (alpha builds only) | off |
+
+VulkanMod and Sodium cannot run together (VulkanMod's authors state Sodium will never be supported), so only one
+is ever installed. Switching renderer removes the other. A mod with no build for 26.1.2 is skipped and reported;
+it never stops the game from starting. Mojang's own Vulkan renderer exists only from Minecraft 26.2 on, and
+VulkanMod does not support 26.2 or newer yet, which is why this client is built on 26.1.2.
 
 ## What is in the game today
 

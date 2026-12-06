@@ -231,7 +231,7 @@ fn apply(cx: &mut Cx, a: CardAction) {
 
 pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
     let h = cx.h;
-    let inst = cx.snap.instances.iter().find(|i| i.inst.id == cx.st.console_id).cloned();
+    let inst = cx.snap.instances.iter().chain(cx.snap.client.iter()).find(|i| i.inst.id == cx.st.console_id).cloned();
     let Some(inst) = inst else {
         cx.st.view = View::Library;
         return;
@@ -291,7 +291,8 @@ pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
             });
         });
     if back {
-        cx.st.view = View::Library;
+        // the client's log opens from client mode, so Back returns there
+        cx.st.view = if cx.st.mode == super::Mode::Client { View::Client } else { View::Library };
         cx.st.console_id.clear();
         h.set_console("");
     }

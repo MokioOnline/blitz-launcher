@@ -486,6 +486,8 @@ pub struct Config {
     pub crosshair: Crosshair,
     pub controls: Controls,
     pub perf: Perf,
+    /// Which optimization mods the launcher installs next to the client (see blitzclient.rs).
+    pub optimize: crate::blitzclient::Optimize,
     pub keys: BTreeMap<String, String>,
     pub modules: BTreeMap<String, ModuleCfg>,
 }
@@ -497,6 +499,7 @@ impl Default for Config {
             crosshair: Crosshair::default(),
             controls: Controls::default(),
             perf: Perf::default(),
+            optimize: Default::default(),
             keys: BTreeMap::new(),
             modules: BTreeMap::new(),
         };
@@ -658,5 +661,8 @@ mod tests {
         for k in ["menu", "zoom", "sprint"] {
             assert!(v["keys"][k].is_string(), "keys.{k}");
         }
+        // the launcher reads the optimization choices back out of the same document it hands to the game
+        let o = crate::blitzclient::optimize_from_settings(&serde_json::to_string(&v).unwrap());
+        assert!(o.enabled && o.renderer == 0 && o.mods.is_empty());
     }
 }
