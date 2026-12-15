@@ -47,6 +47,9 @@ pub struct Settings {
     /// Download new Blitz releases from GitHub by itself.
     #[serde(rename = "autoUpdate", skip_serializing_if = "util::is_true")]
     pub auto_update: bool,
+    /// Show the Developer menu (projects, live updates, restart and rejoin).
+    #[serde(rename = "developer", skip_serializing_if = "util::is_false")]
+    pub developer: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +63,7 @@ impl Default for Settings {
             fullscreen: false,
             console_on_launch: false,
             auto_update: true,
+            developer: false,
         }
     }
 }
@@ -91,6 +95,9 @@ pub struct Instance {
     pub created: i64,
     #[serde(rename = "lastPlayed")]
     pub last_played: i64,
+    /// Set on instances that belong to a Developer-menu project (they are kept out of the Library).
+    #[serde(rename = "devProject", skip_serializing_if = "String::is_empty")]
+    pub dev_project: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -126,6 +133,8 @@ pub struct RunInner {
 pub struct Run {
     pub inner: Mutex<RunInner>,
     pub child: Mutex<Option<Child>>,
+    /// Game arguments for the next start only (for example to rejoin a world), cleared once used.
+    pub extra_args: Mutex<Vec<String>>,
 }
 
 impl Run {
@@ -142,7 +151,13 @@ impl Run {
                 stopped: false,
             }),
             child: Mutex::new(None),
+            extra_args: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The one-shot extra game arguments, emptying them.
+    pub fn take_extra_args(&self) -> Vec<String> {
+        std::mem::take(&mut *self.extra_args.lock().unwrap())
     }
 
     pub fn status(&self) -> Status {
@@ -227,6 +242,8 @@ pub struct App {
     pub auth: Mutex<AuthInner>,
     pub refresh_lock: Mutex<()>,
     pub mod_lock: Mutex<()>,
+    /// Developer menu: projects and their live-update state.
+    pub dev: crate::devtools::Hub,
 }
 
 pub const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -248,6 +265,7 @@ impl App {
         }
         let acct = crate::auth::read_account(&root);
         let auth = AuthInner::new(acct);
+        let root_for_dev = root.clone();
         Arc::new(App {
             root,
             shared,
@@ -261,6 +279,7 @@ impl App {
             auth: Mutex::new(auth),
             refresh_lock: Mutex::new(()),
             mod_lock: Mutex::new(()),
+            dev: crate::devtools::Hub::new(&root_for_dev),
         })
     }
 

@@ -13,6 +13,7 @@ mod mods;
 mod packs;
 mod profile;
 mod blitzclient;
+mod devtools;
 mod rustclient;
 mod updater;
 mod util;

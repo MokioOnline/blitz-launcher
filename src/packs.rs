@@ -147,7 +147,7 @@ fn uses_file_prefix(mc: &str) -> bool {
     true
 }
 
-fn enable_in_options(gd: &Path, zip_name: &str, mc: &str) -> Result<()> {
+pub(crate) fn enable_in_options(gd: &Path, zip_name: &str, mc: &str) -> Result<()> {
     let p = gd.join("options.txt");
     let text = fs::read_to_string(&p).unwrap_or_default();
     let prefix = uses_file_prefix(mc);

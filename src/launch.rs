@@ -727,7 +727,9 @@ impl App {
             extract_natives(n, &natives)
                 .map_err(|e| Error::new(format!("could not unpack native libraries: {}", e)))?;
         }
-        let args = self.build_args(inst, plan, &natives.to_string_lossy());
+        let mut args = self.build_args(inst, plan, &natives.to_string_lossy());
+        // game arguments for this start only (the Developer menu uses this to rejoin a world)
+        args.extend(run.take_extra_args());
         let mut cmd = Command::new(&plan.java);
         cmd.args(&args).current_dir(&gd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         self.spawn_game(cmd, inst, run, &format!("Minecraft {} with {}", inst.mc, plan.java))

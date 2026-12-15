@@ -18,6 +18,7 @@ pub struct SetState {
     full: bool,
     console: bool,
     auto_update: bool,
+    developer: bool,
 }
 
 impl SetState {
@@ -32,6 +33,7 @@ impl SetState {
             full: false,
             console: false,
             auto_update: true,
+            developer: false,
         }
     }
 
@@ -44,6 +46,7 @@ impl SetState {
         self.full = st.fullscreen;
         self.console = st.console_on_launch;
         self.auto_update = st.auto_update;
+        self.developer = st.developer;
     }
 }
 
@@ -100,6 +103,15 @@ pub fn draw_settings(ui: &mut Ui, cx: &mut Cx) {
             hint(ui, &format!("This is Blitz {}.", crate::updater::VERSION));
         });
         ui.add_space(8.0);
+        panel(ui, pw, false, |ui| {
+            panel_title(ui, "Developer", false);
+            ui.checkbox(&mut s.developer, reg("Turn on the Developer menu", 14.0));
+            hint(
+                ui,
+                "Adds a Developer button to the sidebar: run Minecraft in any version with Fabric, Quilt, Forge or NeoForge from your own mod and pack projects. Saved code changes are built and applied to the running game, and one button restarts it and drops you back in your world.",
+            );
+        });
+        ui.add_space(8.0);
         panel(ui, pw, true, |ui| {
             panel_title(ui, "Remove Blitz from this computer", true);
             hint(
@@ -137,6 +149,7 @@ pub fn draw_settings(ui: &mut Ui, cx: &mut Cx) {
         req.fullscreen = s.full;
         req.console_on_launch = s.console;
         req.auto_update = s.auto_update;
+        req.developer = s.developer;
         h.spawn(move |h| {
             h.report(h.app.update_settings(req), "Settings saved");
             h.refresh();

@@ -244,13 +244,21 @@ fn hero(ui: &mut Ui, w: f32, ps: &PlayState, json: &str, play: &mut Option<Strin
     }
 }
 
-/// One line about the optimization mods after the last launch.
+/// One line about how the last launch went: first anything that was left out, then the mod counts.
 fn optimization_summary(report: &[blitzclient::OptStatus]) -> String {
     if report.is_empty() {
         return String::new();
     }
-    let ready = report.iter().filter(|r| r.state == "installed").count();
-    let missing = report.iter().filter(|r| r.state == "unavailable").count();
+    let unavailable = |key: &str| report.iter().any(|r| r.key == key && r.state == "unavailable");
+    if unavailable("fabric-api") {
+        return "Started as plain Fabric: Fabric API could not be installed, so the Blitz mod and optimization mods were left out. Check your connection and press Play again.".to_string();
+    }
+    if unavailable("blitzclient") {
+        return "Started without the Blitz Client mod (its file is not available yet), so the in-game HUD and menu are missing. Optimization mods still apply.".to_string();
+    }
+    let mods = || report.iter().filter(|r| r.key != "blitzclient" && r.key != "fabric-api");
+    let ready = mods().filter(|r| r.state == "installed").count();
+    let missing = mods().filter(|r| r.state == "unavailable").count();
     if ready == 0 && missing == 0 {
         return "Optimization mods are off.".to_string();
     }

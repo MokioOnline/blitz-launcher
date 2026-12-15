@@ -16,7 +16,10 @@ It is configured from the Blitz launcher's **Client mode**, which also installs 
   so pressing Play never depends on a separate download. If a launcher build has no embedded jar, it falls
   back to downloading `blitz-client.jar` from the latest release and refuses it unless its `.sha256`
   matches. For development, a `blitz-client.jar` placed in the Blitz data folder wins over both.
-* If the mod ever fails to build, the launcher itself still releases; Play then explains what is missing.
+* If the mod ever fails to build, the launcher itself still releases. Play then looks for the jar in older
+  releases, and if there is none the game still starts (as plain Fabric plus the optimization mods) and the
+  Overview says the mod was left out. Nothing in Play waits for a person; see "Starting the client with no
+  clicks" in the main README for the `--play-client` flag.
 
 ## Optimization mods
 

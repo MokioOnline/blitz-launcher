@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Order, Sense, Stroke, Te
 
 pub mod account;
 pub mod client_view;
+pub mod dev_view;
 /// The client module table, for code outside the GUI (tests).
 #[cfg(test)]
 pub use client_view::data as client_view_defs;
@@ -41,6 +42,8 @@ pub enum View {
     Settings,
     /// The Blitz Client pages (only reachable in client mode).
     Client,
+    /// The Developer menu (only when it is switched on in Settings).
+    Dev,
 }
 
 /// Whether Blitz shows the launcher or the in-game client.
@@ -65,6 +68,9 @@ pub struct UiState {
     /// Launcher page to return to when leaving client mode.
     pub last_view: View,
     pub client: client_view::ClientState,
+    pub dev: dev_view::DevState,
+    /// Where Back goes from the game log, when it was not opened from the Library.
+    pub console_from: Option<View>,
     pub create: Option<CreateState>,
     pub edit: Option<EditState>,
     pub confirm: Option<ConfirmDlg>,
@@ -84,6 +90,8 @@ pub struct BlitzApp {
     st: UiState,
     img: ImageCache,
     icons: ImageCache,
+    /// Started with `--play-client`: go to client mode and press Play once signed in.
+    auto_play: bool,
 }
 
 impl BlitzApp {
@@ -99,6 +107,8 @@ impl BlitzApp {
             mode: Mode::Launcher,
             last_view: View::Library,
             client: client_view::ClientState::load(&app.root),
+            dev: dev_view::DevState::new(),
+            console_from: None,
             create: None,
             edit: None,
             confirm: None,
@@ -112,11 +122,18 @@ impl BlitzApp {
             head: None,
             acct_pick: None,
         };
+        let auto_play = crate::blitzclient::wants_auto_play(std::env::args());
+        let mut st = st;
+        if auto_play {
+            st.mode = Mode::Client;
+            st.view = View::Client;
+        }
         BlitzApp {
             h,
             st,
             img: ImageCache::new(app.clone(), cc.egui_ctx.clone(), 0),
             icons: ImageCache::new(app, cc.egui_ctx.clone(), 96),
+            auto_play,
         }
     }
 }
@@ -142,6 +159,13 @@ impl eframe::App for BlitzApp {
                 dialogs::draw_edit(&mut cx);
                 dialogs::draw_confirm(&mut cx);
             }
+        }
+        // `--play-client`: once signed in, start the game exactly as if Play had been pressed
+        if self.auto_play && snap.auth.signed_in && snap.gone.is_none() {
+            self.auto_play = false;
+            let json = serde_json::to_string_pretty(self.st.client.store.cfg()).unwrap_or_default();
+            self.h.toast("Starting Blitz Client…", false);
+            self.h.act(move |app| app.launch_client(&json));
         }
         draw_toasts(ctx, &self.h);
     }
@@ -357,6 +381,14 @@ fn draw_icon(p: &egui::Painter, kind: &str, x: f32, y: f32, col: egui::Color32) 
                 p.rect_filled(egui::Rect::from_min_size(pt(a, b), egui::vec2(4.0 * k, 4.0 * k)), 1.0, col);
             }
         }
+        "code" => {
+            // angle brackets and a slash: </>
+            p.line_segment([pt(8., 6.), pt(2., 12.)], st);
+            p.line_segment([pt(2., 12.), pt(8., 18.)], st);
+            p.line_segment([pt(16., 6.), pt(22., 12.)], st);
+            p.line_segment([pt(22., 12.), pt(16., 18.)], st);
+            p.line_segment([pt(14., 4.), pt(10., 20.)], st);
+        }
         "client" => {
             // a lightning bolt, for Blitz
             let pts = [(13., 2.), (5., 13.), (11., 13.), (10., 22.), (19., 10.), (13., 10.), (13., 2.)];
@@ -514,6 +546,16 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
                     cx.h.set_console("");
                     cx.st.set.fill(&cx.snap.settings);
                 }
+                if cx.snap.settings.developer {
+                    if nav_item(ui, "code", "Developer", cx.st.view == View::Dev) {
+                        cx.st.view = View::Dev;
+                        cx.st.console_id.clear();
+                        cx.h.set_console("");
+                    }
+                } else if cx.st.view == View::Dev {
+                    // the menu was switched off while open
+                    cx.st.view = View::Library;
+                }
                 ui.separator();
             });
         });
@@ -529,6 +571,8 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
             View::Console => library::draw_console(ui, cx),
             // the packs page manages its own scrolling and panels
             View::Packs => packs_view::draw_packs(ui, cx),
+            // so does the developer page (it has a project list and a workspace)
+            View::Dev => dev_view::draw_dev(ui, cx),
             view => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     // every page is a centred column; each view only says how wide it likes to be
@@ -553,6 +597,7 @@ fn page_width(view: View) -> f32 {
         View::Account => 900.0,
         View::Settings => 700.0,
         View::Client => 1120.0,
+        View::Dev => 1120.0,
     }
 }
 

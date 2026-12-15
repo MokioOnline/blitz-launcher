@@ -106,9 +106,19 @@ pub struct CreateState {
     submitting: bool,
     tx: Sender<CreateMsg>,
     rx: Receiver<CreateMsg>,
+    /// Set when the game is for a Developer-menu project: (project id, project name).
+    project: Option<(String, String)>,
 }
 
 impl CreateState {
+    /// The same dialog, creating the game for a developer project (every loader and version).
+    pub fn for_project(h: &Handle, snap: &Snap, pid: &str, pname: &str) -> CreateState {
+        let mut c = CreateState::new(h, snap);
+        c.project = Some((pid.to_string(), pname.to_string()));
+        c.name = format!("Dev: {}", pname);
+        c
+    }
+
     pub fn new(h: &Handle, snap: &Snap) -> CreateState {
         let (tx, rx) = channel();
         let mem = if snap.settings.default_memory_mb == 0 { 2048 } else { snap.settings.default_memory_mb };
@@ -130,6 +140,7 @@ impl CreateState {
             submitting: false,
             tx,
             rx,
+            project: None,
         };
         c.pick_loader(h, "vanilla", &snap.versions);
         if snap.versions.is_empty() && !snap.ver_err.is_empty() {
@@ -285,12 +296,20 @@ pub fn draw_create(cx: &mut Cx) {
 
     dialog(ctx, "create-dialog", 580.0, |ui| {
         let w = ui.available_width();
-        ui.label(bold("Create instance", 20.0));
-        label(ui, "Name");
-        let mut name = std::mem::take(&mut c.name);
-        field(ui, &mut name, "My survival world", w);
-        clip(&mut name, 60);
-        c.name = name;
+        match &c.project {
+            Some((_, pname)) => {
+                ui.label(bold(format!("Game for \u{201c}{}\u{201d}", pname), 20.0));
+                hint(ui, "Pick any Minecraft version and loader. This game is only used by this project, and stays out of your Library.");
+            }
+            None => {
+                ui.label(bold("Create instance", 20.0));
+                label(ui, "Name");
+                let mut name = std::mem::take(&mut c.name);
+                field(ui, &mut name, "My survival world", w);
+                clip(&mut name, 60);
+                c.name = name;
+            }
+        }
         label(ui, "Loader");
         ui.horizontal_wrapped(|ui| {
             for (id, title, _, off) in LOADERS.iter() {
@@ -423,8 +442,14 @@ pub fn draw_create(cx: &mut Cx) {
         let lvid = if loader != "vanilla" && !c.lv.is_empty() { c.lv[c.lv_sel.min(c.lv.len() - 1)].id.clone() } else { String::new() };
         let tx = c.tx.clone();
         let server = if loader == crate::rustclient::LOADER { c.server.trim().to_string() } else { String::new() };
+        let project = c.project.as_ref().map(|(id, _)| id.clone());
         h.spawn(move |h| {
             let mut res = h.app.create_instance(&name, &mc, &loader, &lvid, mem);
+            if let (Ok(inst), Some(pid)) = (&res, &project) {
+                if let Err(e) = h.app.dev_attach_instance(pid, &inst.id) {
+                    h.toast(e.to_string(), true);
+                }
+            }
             if let Ok(inst) = &mut res {
                 if !server.is_empty() {
                     if let Err(e) = h.app.set_server(&inst.id, &server) {

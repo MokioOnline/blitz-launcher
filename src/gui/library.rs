@@ -292,7 +292,7 @@ pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
         });
     if back {
         // the client's log opens from client mode, so Back returns there
-        cx.st.view = if cx.st.mode == super::Mode::Client { View::Client } else { View::Library };
+        cx.st.view = cx.st.console_from.take().unwrap_or(if cx.st.mode == super::Mode::Client { View::Client } else { View::Library });
         cx.st.console_id.clear();
         h.set_console("");
     }
