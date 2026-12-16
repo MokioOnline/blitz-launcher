@@ -747,6 +747,36 @@ impl App {
     }
 
     fn start(&self, inst: &Instance, plan: &Plan, run: &Arc<Run>) -> Result<()> {
+        // 1) is the game really installed? Every file the game loads has to be on disk.
+        let marker = self.inst_dir(&inst.id).join("installed.txt");
+        let missing: Vec<&String> = plan.classpath.iter().filter(|p| !Path::new(p.as_str()).exists()).collect();
+        let java_is_path = plan.java.contains('/') || plan.java.contains('\\');
+        if !missing.is_empty() || (java_is_path && !Path::new(&plan.java).exists()) {
+            let _ = fs::remove_file(&marker);
+            let first = missing.first().map(|s| s.as_str()).unwrap_or(plan.java.as_str());
+            return Err(Error::new(format!(
+                "The game is not fully installed on this computer ({} file(s) missing, for example {}). Press Install to download it again",
+                missing.len().max(1),
+                first
+            )));
+        }
+        // 2) is there a signed-in account the game can use?
+        match &plan.acct {
+            Some(a) => {
+                let mins = ((a.mc_expires - crate::auth::unix_now()) / 60).max(0);
+                run.log_line(&format!("[launcher] Signed in as {} (Minecraft login valid for {} more minutes)", a.name, mins));
+            }
+            None => return Err(auth::sign_in_required()),
+        }
+        run.log_line(&format!(
+            "[launcher] System: {} {}. Game files: Minecraft {} ({}), {} libraries present. Java: {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            inst.mc,
+            if inst.loader.is_empty() { "vanilla" } else { inst.loader.as_str() },
+            plan.classpath.len(),
+            plan.java
+        ));
         let gd = self.game_dir(&inst.id);
         fs::create_dir_all(&gd)?;
         let natives = self.inst_dir(&inst.id).join("natives");
@@ -804,6 +834,7 @@ impl App {
             readers.push(pipe(e, run.clone()));
         }
         let run2 = run.clone();
+        let marker = self.inst_dir(&inst.id).join("installed.txt");
         std::thread::spawn(move || {
             let code: i32;
             loop {
@@ -832,10 +863,17 @@ impl App {
             let mut r = run2.inner.lock().unwrap();
             r.state = "idle".into();
             if code != 0 && !r.stopped {
-                r.err = format!(
-                    "Minecraft closed unexpectedly (exit code {}). Open the console to see why.",
-                    code
-                );
+                let tail: Vec<String> = r.logs.iter().rev().take(400).cloned().collect();
+                r.err = match diagnose_crash(&tail) {
+                    Some(d) => {
+                        if d.reinstall {
+                            // the card goes back to Install
+                            let _ = fs::remove_file(&marker);
+                        }
+                        format!("{} (exit code {}.)", d.message, code)
+                    }
+                    None => format!("Minecraft closed unexpectedly (exit code {}). Open the console to see why.", code),
+                };
             }
         });
         Ok(())
@@ -924,6 +962,37 @@ pub(crate) fn hide_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub(crate) fn hide_window(_cmd: &mut Command) {}
 
+/// What a crash most likely means, read from the end of the game's log.
+pub struct Diagnosis {
+    pub message: String,
+    /// The game files (or Java) are the problem, so installing again is the fix.
+    pub reinstall: bool,
+}
+
+pub fn diagnose_crash(lines: &[String]) -> Option<Diagnosis> {
+    let has = |needles: &[&str]| lines.iter().any(|l| needles.iter().any(|n| l.contains(n)));
+    let d = |m: &str, r: bool| Some(Diagnosis { message: m.to_string(), reinstall: r });
+    if has(&["Invalid session", "Failed to verify username", "Multiplayer is disabled", "authentication servers are down", "Status: 401"]) {
+        return d("Minecraft did not accept your sign-in. This is a sign-in problem, not an install problem: open the Account page, sign out, sign in again and press Play", false);
+    }
+    if has(&["UnsupportedClassVersionError", "requires Java", "wrong Java"]) {
+        return d("This Java is too old for this version of Minecraft. Clear the Java path in Settings so Blitz downloads the right one, then Install again", true);
+    }
+    if has(&["Could not find or load main class", "NoClassDefFoundError: net/minecraft", "Error: Unable to access jarfile", "ZipException", "invalid LOC header", "Invalid or corrupt jarfile"]) {
+        return d("Some game files are missing or damaged. This is an install problem: press Install to download them again", true);
+    }
+    if has(&["UnsatisfiedLinkError", "Failed to locate library", "Failed to load library", "GLFW error", "libGL", "OpenGL", "GLXBadFBConfig", "no suitable video mode"]) {
+        return d("The game could not start your graphics. Install or update your graphics drivers (on Linux: your GPU's OpenGL driver, for example mesa or the NVIDIA driver) and try again", false);
+    }
+    if has(&["OutOfMemoryError", "Could not reserve enough space"]) {
+        return d("The game ran out of memory. Lower the instance's memory in Options, or close other programs", false);
+    }
+    if has(&["Incompatible mod set", "Mixin apply failed", "Mod resolution failed", "requires version", "depends on"]) {
+        return d("A mod does not fit this Minecraft or Fabric version. Open Mods, remove the newest mod you added and try again", false);
+    }
+    None
+}
+
 /// Replace every `${name}` with its value (unknown names become empty).
 pub fn subst(s: &str, vars: &HashMap<&str, String>) -> String {
     let mut out = String::new();
@@ -989,6 +1058,18 @@ fn extract_natives(n: &NativeJar, dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crashes_are_sorted_into_sign_in_install_and_system_problems() {
+        let log = |s: &str| vec![s.to_string()];
+        let d = diagnose_crash(&log("Caused by: com.mojang.authlib.exceptions.InvalidCredentialsException: Invalid session (Try restarting your game)")).unwrap();
+        assert!(d.message.contains("sign-in") && !d.reinstall);
+        let d = diagnose_crash(&log("Error: Could not find or load main class net.fabricmc.loader.impl.launch.knot.KnotClient")).unwrap();
+        assert!(d.reinstall);
+        let d = diagnose_crash(&log("java.lang.UnsatisfiedLinkError: Failed to locate library: liblwjgl.so")).unwrap();
+        assert!(d.message.contains("graphics") && !d.reinstall);
+        assert!(diagnose_crash(&log("something else entirely")).is_none());
+    }
 
     #[test]
     fn maven() {
