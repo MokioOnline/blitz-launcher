@@ -14,10 +14,10 @@ pub enum Kind {
 
 fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool, size: Vec2, small: bool) -> Response {
     let (fill, stroke, txt) = match kind {
-        Kind::Primary => (VIOLET, Stroke::new(1.0_f32, rgb(0xa98bff)), Color32::WHITE),
-        Kind::Ghost => (rgba(0xffffff, 0.05), Stroke::new(1.0_f32, LINE), TEXT),
-        Kind::Danger => (Color32::TRANSPARENT, Stroke::new(1.0_f32, DANGER), DANGER),
-        Kind::Stop => (DANGER, Stroke::new(1.0_f32, DANGER), Color32::WHITE),
+        Kind::Primary => (VIOLET(), Stroke::new(1.0_f32, primary_edge()), ON_PRIMARY()),
+        Kind::Ghost => (overlay(0.05), Stroke::new(1.0_f32, LINE()), TEXT()),
+        Kind::Danger => (Color32::TRANSPARENT, Stroke::new(1.0_f32, DANGER()), DANGER()),
+        Kind::Stop => (DANGER(), Stroke::new(1.0_f32, DANGER()), ON_PRIMARY()),
     };
     let (text, rounding) = if small { (med(label, 13.0), 10.0) } else { (bold(label, 14.0), 12.0) };
     let b = egui::Button::new(text.color(txt)).fill(fill).stroke(stroke).rounding(rounding).min_size(size);
@@ -90,7 +90,7 @@ pub fn accent_rule(ui: &mut Ui, w: f32) {
     let sw = rect.width() / n as f32;
     for i in 0..n {
         let t = (i as f32 + 0.5) / n as f32;
-        let col = if t < 0.5 { lerp(RED, VIOLET, t * 2.0) } else { lerp(VIOLET, BLUE, (t - 0.5) * 2.0) };
+        let col = if t < 0.5 { lerp(RED(), VIOLET(), t * 2.0) } else { lerp(VIOLET(), BLUE(), (t - 0.5) * 2.0) };
         let r = egui::Rect::from_min_size(egui::pos2(rect.left() + sw * i as f32, rect.top()), egui::vec2(sw + 0.6, 3.0));
         ui.painter().rect_filled(r, 0.0, col);
     }
@@ -105,7 +105,7 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
         accent_rule(ui, 64.0);
         if !subtitle.is_empty() {
             ui.add_space(2.0);
-            ui.label(reg(subtitle, 14.0).color(MUTED));
+            ui.label(reg(subtitle, 14.0).color(MUTED()));
         }
     });
     ui.add_space(14.0);
@@ -119,9 +119,9 @@ pub fn grid_width(w: f32, cell: f32, gap: f32) -> (usize, f32) {
 
 pub fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(PANEL)
+        .fill(PANEL())
         .rounding(Rounding::same(18.0))
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .stroke(Stroke::new(1.0_f32, LINE()))
         .inner_margin(Margin::same(20.0))
 }
 
@@ -129,7 +129,7 @@ pub fn card_frame() -> egui::Frame {
 pub fn panel<R>(ui: &mut Ui, width: f32, danger: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let mut f = card_frame();
     if danger {
-        f = f.stroke(Stroke::new(1.0_f32, DANGER));
+        f = f.stroke(Stroke::new(1.0_f32, DANGER()));
     }
     f.show(ui, |ui| {
         ui.set_width((width - 42.0).max(100.0));
@@ -139,11 +139,11 @@ pub fn panel<R>(ui: &mut Ui, width: f32, danger: bool, add: impl FnOnce(&mut Ui)
 }
 
 pub fn panel_title(ui: &mut Ui, title: &str, danger: bool) {
-    ui.label(bold(title, 16.0).color(if danger { DANGER } else { TEXT }));
+    ui.label(bold(title, 16.0).color(if danger { DANGER() } else { TEXT() }));
 }
 
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(reg(text, 12.5).color(MUTED));
+    ui.label(reg(text, 12.5).color(MUTED()));
 }
 
 pub fn label(ui: &mut Ui, text: &str) {
@@ -163,7 +163,7 @@ pub fn tag(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
 pub fn field(ui: &mut Ui, text: &mut String, hint_text: &str, width: f32) -> Response {
     ui.add(
         egui::TextEdit::singleline(text)
-            .hint_text(reg(hint_text, 14.0).color(MUTED))
+            .hint_text(reg(hint_text, 14.0).color(MUTED()))
             .desired_width(width)
             .margin(egui::vec2(12.0, 11.0))
             .font(font_reg(14.0)),
@@ -184,7 +184,7 @@ pub fn progress(ui: &mut Ui, done: usize, total: usize) {
     ui.add(
         egui::ProgressBar::new(frac)
             .desired_height(7.0)
-            .fill(VIOLET)
+            .fill(VIOLET())
             .animate(total == 0),
     );
 }

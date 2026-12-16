@@ -50,6 +50,12 @@ pub struct Settings {
     /// Show the Developer menu (projects, live updates, restart and rejoin).
     #[serde(rename = "developer", skip_serializing_if = "util::is_false")]
     pub developer: bool,
+    /// Keep several Minecraft accounts and switch between them from the top-right menu.
+    #[serde(rename = "multiAccount", skip_serializing_if = "util::is_false")]
+    pub multi_account: bool,
+    /// When Blitz opens, go to client mode and start the Blitz Client as soon as the sign-in is accepted.
+    #[serde(rename = "autoPlayClient", skip_serializing_if = "util::is_false")]
+    pub auto_play_client: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +70,8 @@ impl Default for Settings {
             console_on_launch: false,
             auto_update: true,
             developer: false,
+            multi_account: false,
+            auto_play_client: false,
         }
     }
 }
@@ -264,7 +272,7 @@ impl App {
             set.default_memory_mb = 2048;
         }
         let acct = crate::auth::read_account(&root);
-        let auth = AuthInner::new(acct);
+        let auth = AuthInner::new(acct, crate::auth::read_saved(&root));
         let root_for_dev = root.clone();
         Arc::new(App {
             root,

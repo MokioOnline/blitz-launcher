@@ -105,17 +105,17 @@ fn tile_card(ui: &mut Ui, tex: Option<&TextureHandle>, name: &str, edited: bool,
     let (rect, resp) = ui.allocate_exact_size(vec2(tw, tw + cap), Sense::click());
     let hov = resp.hovered();
     let fill = if active {
-        rgba(0x8b5cf6, 0.28)
+        alpha(VIOLET(), 0.28)
     } else if hov {
-        rgb(0x24224a)
+        hover_fill()
     } else {
-        PANEL2
+        PANEL2()
     };
     ui.painter().rect_filled(rect, 10.0, fill);
     if active {
-        ui.painter().rect_stroke(rect, 10.0, Stroke::new(2.0_f32, ACCENT));
+        ui.painter().rect_stroke(rect, 10.0, Stroke::new(2.0_f32, ACCENT()));
     } else if hov {
-        ui.painter().rect_stroke(rect, 10.0, Stroke::new(1.0_f32, rgb(0x4a45a0)));
+        ui.painter().rect_stroke(rect, 10.0, Stroke::new(1.0_f32, line_hot()));
     }
     if let Some(t) = tex {
         let f = if hov { preview_frame(ui, frame_count(t)) } else { 0 };
@@ -128,11 +128,11 @@ fn tile_card(ui: &mut Ui, tex: Option<&TextureHandle>, name: &str, edited: bool,
         Align2::CENTER_CENTER,
         caption,
         font_reg(11.5),
-        if active { TEXT } else { MUTED },
+        if active { TEXT() } else { MUTED() },
     );
     if edited {
         let c = rect.right_top() + vec2(-10.0, 10.0);
-        ui.painter().circle_filled(c, 8.0, VIOLET);
+        ui.painter().circle_filled(c, 8.0, VIOLET());
         let st = Stroke::new(1.8_f32, Color32::WHITE);
         ui.painter().line_segment([c + vec2(-3.5, 0.5), c + vec2(-1.0, 3.0)], st);
         ui.painter().line_segment([c + vec2(-1.0, 3.0), c + vec2(3.5, -2.5)], st);
@@ -152,8 +152,8 @@ fn big_preview(ui: &mut Ui, t: &TextureHandle, rel: &str) {
     draw_frame(ui.painter(), t, r, f, 220.0);
     ui.label(bold(pretty(rel), 14.0));
     let frames = if n > 1 { format!("  ·  {} frames", n) } else { String::new() };
-    ui.label(reg(format!("{} × {} px{}", fw, fh, frames), 12.5).color(MUTED));
-    ui.label(reg(rel, 11.5).color(MUTED));
+    ui.label(reg(format!("{} × {} px{}", fw, fh, frames), 12.5).color(MUTED()));
+    ui.label(reg(rel, 11.5).color(MUTED()));
 }
 
 /* ------------------------------------------------------------------ */
@@ -221,7 +221,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, active: Option<&str>) -> 
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         if br.src == Src::Vanilla {
-            ui.label(reg("Version", 13.0).color(MUTED));
+            ui.label(reg("Version", 13.0).color(MUTED()));
             let versions = br.version_list_from(&app);
             egui::ComboBox::from_id_salt("pk-van-ver")
                 .width(96.0)
@@ -235,7 +235,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, active: Option<&str>) -> 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().slider_width = 80.0;
             ui.add(egui::Slider::new(&mut br.tile, 56.0..=150.0).show_value(false));
-            ui.label(reg("Size", 13.0).color(MUTED));
+            ui.label(reg("Size", 13.0).color(MUTED()));
         });
     });
     ui.add_space(4.0);
@@ -263,7 +263,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, active: Option<&str>) -> 
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             ui.label(bold("Get the Minecraft textures", 17.0));
-            ui.label(reg(format!("Blitz needs the Minecraft {} files once to show you the real textures (about 25 MB).", br.vanilla_mc), 13.0).color(MUTED));
+            ui.label(reg(format!("Blitz needs the Minecraft {} files once to show you the real textures (about 25 MB).", br.vanilla_mc), 13.0).color(MUTED()));
             ui.add_space(6.0);
             let t = if busy { "Downloading…" } else { "Download textures" };
             if btn(ui, t, Kind::Primary, !busy, vec2(200.0, 42.0)).clicked() {
@@ -278,7 +278,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, active: Option<&str>) -> 
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             ui.label(bold("Nothing here yet", 17.0));
-            ui.label(reg("Open “Minecraft textures” and click any texture to start painting it.", 13.0).color(MUTED));
+            ui.label(reg("Open “Minecraft textures” and click any texture to start painting it.", 13.0).color(MUTED()));
             ui.add_space(6.0);
             if btn(ui, "Browse Minecraft textures", Kind::Primary, true, vec2(240.0, 42.0)).clicked() {
                 br.src = Src::Vanilla;
@@ -286,7 +286,7 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, active: Option<&str>) -> 
         });
     } else if list.is_empty() {
         ui.add_space(12.0);
-        ui.vertical_centered(|ui| ui.label(reg("No textures match your search.", 14.0).color(MUTED)));
+        ui.vertical_centered(|ui| ui.label(reg("No textures match your search.", 14.0).color(MUTED())));
     } else {
         let tip = if br.src == Src::Mine { "Right-click a texture to remove it from the pack." } else { "Hover a texture for a big, animated look." };
         hint(ui, &format!("{} textures. {}", list.len(), tip));

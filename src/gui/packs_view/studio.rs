@@ -456,7 +456,7 @@ fn header(ui: &mut Ui, st: &mut Studio, browser_open: bool, out: &mut Out) {
                 let meta = format!("{}  ·  {} × {} px{}", st.rel, st.doc.w, st.doc.h, frames);
                 let meta = fit(ui, &meta, font_reg(12.0), name_w);
                 ui.label(bold(title, 18.0));
-                ui.label(reg(meta, 12.0).color(MUTED));
+                ui.label(reg(meta, 12.0).color(MUTED()));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if btn(ui, "Close", Kind::Ghost, true, vec2(74.0, 36.0)).clicked() {
@@ -468,9 +468,9 @@ fn header(ui: &mut Ui, st: &mut Studio, browser_open: bool, out: &mut Out) {
                     out.save = true;
                 }
                 if changed {
-                    tag(ui, "Unsaved", rgba(0xffc857, 0.16), AMBER);
+                    tag(ui, "Unsaved", rgba(0xffc857, 0.16), AMBER());
                 } else {
-                    tag(ui, "Saved", rgba(0x59e0a0, 0.14), GREEN);
+                    tag(ui, "Saved", rgba(0x59e0a0, 0.14), GREEN());
                 }
                 ui.add_space(6.0);
                 if btn_small(ui, "Redo", Kind::Ghost, st.doc.can_redo(), vec2(56.0, 34.0)).on_hover_text("Ctrl+Shift+Z").clicked() {
@@ -516,10 +516,10 @@ fn section(ui: &mut Ui, open: &mut bool, title: &str, w: f32, add: impl FnOnce(&
     ui.separator();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let hov = resp.hovered();
-    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, title, font_bold(14.0), if hov { TEXT } else { ACCENT });
+    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, title, font_bold(14.0), if hov { TEXT() } else { ACCENT() });
     let c = pos2(rect.right() - 8.0, rect.center().y);
     let pts = if *open { [c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)] } else { [c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)] };
-    let st = Stroke::new(1.8_f32, MUTED);
+    let st = Stroke::new(1.8_f32, MUTED());
     ui.painter().line_segment([pts[0], pts[1]], st);
     ui.painter().line_segment([pts[1], pts[2]], st);
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -540,7 +540,7 @@ fn swatches(ui: &mut Ui, colors: &[Px], current: &mut Px) -> bool {
             checker(ui.painter(), r, 6.0);
             ui.painter().rect_filled(r, 5.0, px_color(*c));
             let on = *current == *c;
-            ui.painter().rect_stroke(r, 5.0, Stroke::new(if on { 2.0_f32 } else { 1.0_f32 }, if on { Color32::WHITE } else { LINE }));
+            ui.painter().rect_stroke(r, 5.0, Stroke::new(if on { 2.0_f32 } else { 1.0_f32 }, if on { Color32::WHITE } else { LINE() }));
             if resp.on_hover_text(hex_of(*c)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 *current = *c;
                 changed = true;
@@ -586,7 +586,7 @@ fn colour_block(ui: &mut Ui, st: &mut Studio, w: f32) {
         let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
         checker(ui.painter(), r, 6.0);
         ui.painter().rect_filled(r, 10.0, px_color(st.color));
-        ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0_f32, LINE));
+        ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0_f32, LINE()));
         if resp.on_hover_text("Click to copy the colour code").on_hover_cursor(CursorIcon::PointingHand).clicked() {
             st.copy_color(&ctx);
         }
@@ -660,7 +660,7 @@ fn selection(ui: &mut Ui, st: &mut Studio, w: f32) {
     });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(reg("Angle", 13.5).color(MUTED));
+        ui.label(reg("Angle", 13.5).color(MUTED()));
         ui.spacing_mut().slider_width = (w - 100.0).clamp(50.0, 170.0);
         let mut a = st.doc.sel_angle();
         if ui.add(egui::Slider::new(&mut a, -180.0..=180.0).suffix("°").step_by(1.0)).changed() {
@@ -690,7 +690,7 @@ fn selection(ui: &mut Ui, st: &mut Studio, w: f32) {
 fn brush(ui: &mut Ui, st: &mut Studio, w: f32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(reg("Size", 13.5).color(MUTED));
+        ui.label(reg("Size", 13.5).color(MUTED()));
         ui.spacing_mut().slider_width = (w - 100.0).clamp(50.0, 170.0);
         ui.add(egui::Slider::new(&mut st.doc.brush, 1..=16));
     });
@@ -818,13 +818,13 @@ fn timeline(ui: &mut Ui, st: &mut Studio) {
                                 draw_fit(&ui.painter().with_clip_rect(r), t, r);
                             }
                             let on = i == st.doc.cur;
-                            ui.painter().rect_stroke(r, 6.0, Stroke::new(if on { 2.5_f32 } else { 1.0_f32 }, if on { ACCENT } else { LINE }));
+                            ui.painter().rect_stroke(r, 6.0, Stroke::new(if on { 2.5_f32 } else { 1.0_f32 }, if on { ACCENT() } else { LINE() }));
                             ui.painter().text(r.left_top() + vec2(6.0, 4.0), egui::Align2::LEFT_TOP, (i + 1).to_string(), font_bold(12.0), Color32::WHITE);
                             // a small x on the hovered frame deletes it
                             let xr = Rect::from_center_size(r.right_top() + vec2(-10.0, 10.0), vec2(20.0, 20.0));
                             let xresp = ui.interact(xr, ui.id().with(("pk-del", i)), Sense::click());
                             if resp.hovered() || xresp.hovered() {
-                                ui.painter().circle_filled(xr.center(), 8.0, if xresp.hovered() { DANGER } else { rgba(0x000000, 0.65) });
+                                ui.painter().circle_filled(xr.center(), 8.0, if xresp.hovered() { DANGER() } else { rgba(0x000000, 0.65) });
                                 let xs = Stroke::new(1.6_f32, Color32::WHITE);
                                 let d = 3.0;
                                 ui.painter().line_segment([xr.center() + vec2(-d, -d), xr.center() + vec2(d, d)], xs);
@@ -881,7 +881,7 @@ fn timeline(ui: &mut Ui, st: &mut Studio) {
                     if ui.add(egui::Slider::new(&mut st.doc.frametime, 1..=40).text("ticks per frame")).changed() {
                         st.doc.changed = true;
                     }
-                    ui.label(reg(format!("{:.1} frames a second", 20.0 / st.doc.frametime.max(1) as f32), 12.5).color(MUTED));
+                    ui.label(reg(format!("{:.1} frames a second", 20.0 / st.doc.frametime.max(1) as f32), 12.5).color(MUTED()));
                     if ui.checkbox(&mut st.doc.interpolate, reg("Blend frames", 13.5)).changed() {
                         st.doc.changed = true;
                     }
@@ -946,7 +946,7 @@ fn full_preview(ctx: &egui::Context, st: &mut Studio) {
                 pos2(full.max.x - 24.0, (full.max.y - bar_h - 12.0).max(full.min.y + 60.0)),
             );
             let p = ui.painter().clone();
-            p.rect_filled(full, 0.0, rgb(0x07061a));
+            p.rect_filled(full, 0.0, FIELD_BG());
             if let Some(t) = st.tex(a) {
                 let [tw, th] = t.size();
                 let (fw, fh) = (tw as f32, th as f32);
@@ -973,7 +973,7 @@ fn full_preview(ctx: &egui::Context, st: &mut Studio) {
                 20.0 / st.doc.frametime.max(1) as f32,
                 if st.playing { "pause" } else { "play" }
             );
-            p.text(pos2(bar.center().x, bar.top() + 8.0), egui::Align2::CENTER_CENTER, info, font_reg(12.5), MUTED);
+            p.text(pos2(bar.center().x, bar.top() + 8.0), egui::Align2::CENTER_CENTER, info, font_reg(12.5), MUTED());
             let total = 96.0 + 150.0 + 96.0 + 16.0;
             let row = Rect::from_min_size(pos2(bar.center().x - total / 2.0, bar.top() + 20.0), vec2(total, 32.0));
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -1031,7 +1031,7 @@ fn canvas(ui: &mut Ui, st: &mut Studio) {
     let size = vec2(avail.x, (avail.y - footer_h).max(100.0));
     let (area, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(area);
-    painter.rect_filled(area, 16.0, rgb(0x0b0a1a));
+    painter.rect_filled(area, 16.0, FIELD_BG());
 
     // a selection only lives while the Select tool is in use, and on its own frame
     let stale = st.doc.sel_frame().map_or(false, |f| f != st.doc.cur);
@@ -1251,7 +1251,7 @@ fn canvas(ui: &mut Ui, st: &mut Studio) {
             painter.line_segment([pos2(vis.left(), py), pos2(vis.right(), py)], s);
         }
     }
-    let guide = Stroke::new(1.5_f32, rgba(0x8b5cf6, 0.8));
+    let guide = Stroke::new(1.5_f32, alpha(VIOLET(), 0.8));
     if st.doc.mirror_x {
         painter.line_segment([pos2(img.center().x, img.top()), pos2(img.center().x, img.bottom())], guide);
     }
@@ -1271,12 +1271,12 @@ fn canvas(ui: &mut Ui, st: &mut Studio) {
         let knob = handle_of(&g);
         painter.line_segment([top, knob], Stroke::new(1.5_f32, Color32::WHITE));
         let active = matches!(st.sel_drag, SelDrag::Turn(_));
-        painter.circle_filled(knob, 7.0, if active { ACCENT } else { VIOLET });
+        painter.circle_filled(knob, 7.0, if active { ACCENT() } else { VIOLET() });
         painter.circle_stroke(knob, 7.0, Stroke::new(1.5_f32, Color32::WHITE));
     }
     if let SelDrag::Marquee(a, b) = st.sel_drag {
         let r = cell(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
-        painter.rect_filled(r, 0.0, rgba(0x8b5cf6, 0.18));
+        painter.rect_filled(r, 0.0, alpha(VIOLET(), 0.18));
         painter.rect_stroke(r, 0.0, Stroke::new(1.5_f32, Color32::WHITE));
     }
     if let Some((a, b)) = st.shape {
@@ -1300,7 +1300,7 @@ fn canvas(ui: &mut Ui, st: &mut Studio) {
             painter.rect_stroke(r, 0.0, Stroke::new(1.5_f32, Color32::WHITE));
         }
     }
-    ui.painter().rect_stroke(area, 16.0, Stroke::new(1.0_f32, LINE));
+    ui.painter().rect_stroke(area, 16.0, Stroke::new(1.0_f32, LINE()));
     if resp.hovered() {
         let sel_icon = if st.tool == Tool::Select && !hand {
             let g = st.doc.sel_geom();
@@ -1343,12 +1343,12 @@ fn canvas(ui: &mut Ui, st: &mut Studio) {
                 let (sw, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 checker(ui.painter(), sw, 4.0);
                 ui.painter().rect_filled(sw, 3.0, px_color(c));
-                ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0_f32, LINE));
-                ui.label(reg(format!("{}, {}   #{:02X}{:02X}{:02X}", x + 1, y + 1, c[0], c[1], c[2]), 12.5).color(MUTED));
+                ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0_f32, LINE()));
+                ui.label(reg(format!("{}, {}   #{:02X}{:02X}{:02X}", x + 1, y + 1, c[0], c[1], c[2]), 12.5).color(MUTED()));
             }
             None => {
                 let t = if st.fit { "Scroll to zoom, hold Space to move" } else { "Scroll to zoom, hold Space or middle-drag to move" };
-                ui.label(reg(t, 12.5).color(MUTED));
+                ui.label(reg(t, 12.5).color(MUTED()));
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1357,7 +1357,7 @@ fn canvas(ui: &mut Ui, st: &mut Studio) {
                 let anchor = centre + st.pan;
                 st.zoom_by(true, anchor, centre);
             }
-            ui.label(reg(format!("{}×", st.zoom), 13.0).color(MUTED));
+            ui.label(reg(format!("{}×", st.zoom), 13.0).color(MUTED()));
             if btn_small(ui, "−", Kind::Ghost, st.zoom > 1.0, vec2(34.0, 30.0)).clicked() {
                 let anchor = centre + st.pan;
                 st.zoom_by(false, anchor, centre);

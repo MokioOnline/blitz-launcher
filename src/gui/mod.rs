@@ -8,7 +8,10 @@ use std::time::Duration;
 use eframe::egui::{self, Align, Align2, Layout, Margin, Order, Sense, Stroke, TextureHandle};
 
 pub mod account;
+pub mod account_menu;
 pub mod client_view;
+pub mod customize_view;
+pub mod fonts;
 pub mod dev_view;
 pub mod dialogs;
 pub mod images;
@@ -75,6 +78,7 @@ pub struct UiState {
     pub acct: account::AcctState,
     pub packs: packs_view::PacksState,
     pub set: settings_view::SetState,
+    pub menu: account_menu::MenuState,
     pub gate_busy: Arc<AtomicBool>,
     pub console_id: String,
     pub logo: TextureHandle,
@@ -93,7 +97,9 @@ pub struct BlitzApp {
 
 impl BlitzApp {
     pub fn new(cc: &eframe::CreationContext<'_>, app: Arc<App>) -> BlitzApp {
-        theme::setup(&cc.egui_ctx);
+        let look = crate::appearance::Appearance::load(&app.root);
+        theme::apply_theme(&cc.egui_ctx, &look.active());
+        theme::apply_font(&cc.egui_ctx, &look.font);
         let h = Handle::new(app.clone(), cc.egui_ctx.clone());
         h.start_background();
         crate::updater::start(app.clone(), cc.egui_ctx.clone());
@@ -113,13 +119,14 @@ impl BlitzApp {
             acct: account::AcctState::new(),
             packs: packs_view::PacksState::new(),
             set: settings_view::SetState::new(),
+            menu: account_menu::MenuState::new(),
             gate_busy: Arc::new(AtomicBool::new(false)),
             console_id: String::new(),
             logo,
             head: None,
             acct_pick: None,
         };
-        let auto_play = crate::blitzclient::wants_auto_play(std::env::args());
+        let auto_play = crate::blitzclient::wants_auto_play(std::env::args()) || app.settings().auto_play_client;
         let mut st = st;
         if auto_play {
             st.mode = Mode::Client;
@@ -155,6 +162,7 @@ impl eframe::App for BlitzApp {
                 dialogs::draw_create(&mut cx);
                 dialogs::draw_edit(&mut cx);
                 dialogs::draw_confirm(&mut cx);
+                account_menu::draw_add_dialog(&mut cx);
             }
         }
         // `--play-client`: once signed in, start the game exactly as if Play had been pressed
@@ -179,14 +187,14 @@ fn draw_update_banner(cx: &mut Cx) {
     egui::TopBottomPanel::top("update-banner")
         .frame(
             egui::Frame::none()
-                .fill(rgb(0x1d1840))
-                .stroke(Stroke::new(1.0_f32, LINE))
+                .fill(lerp(PANEL2(), VIOLET(), 0.12))
+                .stroke(Stroke::new(1.0_f32, LINE()))
                 .inner_margin(Margin::symmetric(16.0, 8.0)),
         )
         .show(cx.ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(med(&format!("Blitz {} is ready.", v), 14.0).color(ACCENT));
-                ui.label(reg(if busy { "Restart once the game is closed." } else { "Restart to start using it." }, 13.5).color(MUTED));
+                ui.label(med(&format!("Blitz {} is ready.", v), 14.0).color(ACCENT()));
+                ui.label(reg(if busy { "Restart once the game is closed." } else { "Restart to start using it." }, 13.5).color(MUTED()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if btn_small(ui, "Restart now", Kind::Primary, !busy, egui::vec2(130.0, 30.0)).clicked() {
                         go = true;
@@ -210,7 +218,7 @@ fn draw_gone(cx: &mut Cx, msg: &str) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 2.0 - 40.0);
             ui.label(bold(msg, 24.0));
-            ui.label(reg("Everything was removed from this computer. You can close this window.", 14.0).color(MUTED));
+            ui.label(reg("Everything was removed from this computer. You can close this window.", 14.0).color(MUTED()));
         });
     });
 }
@@ -277,25 +285,25 @@ fn draw_gate(cx: &mut Cx) {
                 egui::Frame::none()
                     .fill(rgba(0x121127, 0.92))
                     .rounding(26.0)
-                    .stroke(Stroke::new(1.0_f32, DIALOG_LINE))
+                    .stroke(Stroke::new(1.0_f32, DIALOG_LINE()))
                     .inner_margin(Margin::same(32.0))
                     .show(ui, |ui| {
                         ui.set_width(bw - 64.0);
                         ui.vertical_centered(|ui| {
                             ui.add(egui::Image::new((cx.st.logo.id(), egui::vec2(112.0, 112.0))).rounding(56.0));
-                            ui.label(bold("Blitz", 38.0).color(ACCENT));
+                            ui.label(bold("Blitz", 38.0).color(ACCENT()));
                             ui.label(bold(title.clone(), 21.0));
-                            ui.label(reg(body.clone(), 14.0).color(MUTED));
+                            ui.label(reg(body.clone(), 14.0).color(MUTED()));
                             if !code.is_empty() {
                                 let spaced: String = code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
                                 let r = egui::Frame::none()
-                                    .fill(rgba(0x04030c, 0.8))
+                                    .fill(alpha(FIELD_BG(), 0.8))
                                     .rounding(16.0)
-                                    .stroke(Stroke::new(1.0_f32, DIALOG_LINE))
+                                    .stroke(Stroke::new(1.0_f32, DIALOG_LINE()))
                                     .inner_margin(Margin::symmetric(10.0, 14.0))
                                     .show(ui, |ui| {
                                         ui.set_width(bw - 64.0 - 20.0);
-                                        ui.vertical_centered(|ui| ui.label(mono(spaced, 30.0).color(ACCENT)));
+                                        ui.vertical_centered(|ui| ui.label(mono(spaced, 30.0).color(ACCENT())));
                                     })
                                     .response
                                     .interact(Sense::click())
@@ -304,16 +312,16 @@ fn draw_gate(cx: &mut Cx) {
                                     ctx.copy_text(code.clone());
                                     h.toast("Code copied", false);
                                 }
-                                let lr = ui.add(egui::Label::new(reg(format!("Page: {}", link), 13.0).color(ACCENT)).sense(Sense::click()));
+                                let lr = ui.add(egui::Label::new(reg(format!("Page: {}", link), 13.0).color(ACCENT())).sense(Sense::click()));
                                 if lr.clicked() {
                                     util::open_verify_url(&link);
                                 }
                             }
                             if waiting {
-                                ui.label(reg("Waiting for you to finish…", 14.0).color(MUTED));
+                                ui.label(reg("Waiting for you to finish…", 14.0).color(MUTED()));
                             }
                             if !err_msg.is_empty() {
-                                ui.label(reg(err_msg.clone(), 13.0).color(DANGER));
+                                ui.label(reg(err_msg.clone(), 13.0).color(DANGER()));
                             }
                             if !btn_label.is_empty() {
                                 let busy = cx.st.gate_busy.load(Ordering::SeqCst);
@@ -331,7 +339,7 @@ fn draw_gate(cx: &mut Cx) {
                                 }
                             }
                             if !link_btn.is_empty() {
-                                let r = ui.add(egui::Label::new(reg(link_btn.clone(), 13.5).color(MUTED).underline()).sense(Sense::click()));
+                                let r = ui.add(egui::Label::new(reg(link_btn.clone(), 13.5).color(MUTED()).underline()).sense(Sense::click()));
                                 if r.clicked() {
                                     if st.verifying {
                                         h.app.set_account(None);
@@ -342,7 +350,7 @@ fn draw_gate(cx: &mut Cx) {
                                 }
                             }
                             if !hint_text.is_empty() {
-                                ui.label(reg(hint_text.clone(), 12.5).color(MUTED));
+                                ui.label(reg(hint_text.clone(), 12.5).color(MUTED()));
                             }
                         });
                     });
@@ -416,16 +424,16 @@ fn nav_item_tex(ui: &mut egui::Ui, icon: &str, label: &str, active: bool, tex: O
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 44.0), Sense::click());
     let p = ui.painter();
     if active {
-        p.rect_filled(rect, 12.0, rgba(0x8b5cf6, 0.16));
+        p.rect_filled(rect, 12.0, alpha(VIOLET(), 0.16));
         p.rect_filled(
             egui::Rect::from_min_size(egui::pos2(rect.left() - 14.0, rect.top() + 9.0), egui::vec2(4.0, rect.height() - 18.0)),
             2.0,
-            VIOLET,
+            VIOLET(),
         );
     } else if resp.hovered() {
-        p.rect_filled(rect, 12.0, rgba(0xffffff, 0.05));
+        p.rect_filled(rect, 12.0, overlay(0.05));
     }
-    let col = if active || resp.hovered() { TEXT } else { MUTED };
+    let col = if active || resp.hovered() { TEXT() } else { MUTED() };
     if let Some(t) = tex {
         let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.top() + 10.0), egui::vec2(24.0, 24.0));
         p.image(t.id(), r, uv_full(), egui::Color32::WHITE);
@@ -473,8 +481,8 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
         .resizable(false)
         .frame(
             egui::Frame::none()
-                .fill(rgb(0x0e0d20))
-                .stroke(Stroke::new(1.0_f32, LINE))
+                .fill(SIDEBAR())
+                .stroke(Stroke::new(1.0_f32, LINE()))
                 .inner_margin(Margin::symmetric(14.0, 18.0)),
         )
         .show(ctx, |ui| {
@@ -507,11 +515,11 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
                 let w = ui.available_width();
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 60.0), Sense::click());
                 let on = cx.st.view == View::Account;
-                ui.painter().rect_filled(rect, 14.0, PANEL2);
-                let bc = if resp.hovered() || on { rgb(0x5b57a8) } else { LINE };
+                ui.painter().rect_filled(rect, 14.0, PANEL2());
+                let bc = if resp.hovered() || on { line_hot() } else { LINE() };
                 ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0_f32, bc));
                 let av = egui::Rect::from_min_size(rect.min + egui::vec2(10.0, 11.0), egui::vec2(38.0, 38.0));
-                ui.painter().rect_filled(av, 9.0, rgb(0x0c0b1b));
+                ui.painter().rect_filled(av, 9.0, FIELD_BG());
                 if let Some(t) = &head {
                     ui.painter().image(
                         t.id(),
@@ -528,13 +536,13 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| if cx.snap.auth.name.is_empty() { "Signed in".into() } else { cx.snap.auth.name.clone() });
                 let name = fit(ui, &name, font_bold(14.0), w - 70.0);
-                ui.painter().text(rect.min + egui::vec2(59.0, 23.0), Align2::LEFT_CENTER, name, font_bold(14.0), TEXT);
+                ui.painter().text(rect.min + egui::vec2(59.0, 23.0), Align2::LEFT_CENTER, name, font_bold(14.0), TEXT());
                 ui.painter().text(
                     rect.min + egui::vec2(59.0, 41.0),
                     Align2::LEFT_CENTER,
                     "Account and skin",
                     font_reg(12.0),
-                    MUTED,
+                    MUTED(),
                 );
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     cx.st.view = View::Account;
@@ -563,8 +571,11 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
             });
         });
 
+    // the account menu (only when several accounts are switched on)
+    account_menu::draw_topbar(cx);
+
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(BG).inner_margin(if cx.st.view == View::Packs {
+        .frame(egui::Frame::none().fill(BG()).inner_margin(if cx.st.view == View::Packs {
             // the texture workspace wants room
             Margin { left: 24.0, right: 24.0, top: 20.0, bottom: 16.0 }
         } else {
@@ -626,9 +637,9 @@ fn draw_toasts(ctx: &egui::Context, h: &Handle) {
         .show(ctx, |ui| {
             for (msg, err) in list.iter() {
                 egui::Frame::none()
-                    .fill(PANEL2)
+                    .fill(PANEL2())
                     .rounding(12.0)
-                    .stroke(Stroke::new(1.0_f32, if *err { DANGER } else { LINE }))
+                    .stroke(Stroke::new(1.0_f32, if *err { DANGER() } else { LINE() }))
                     .inner_margin(Margin::symmetric(16.0, 12.0))
                     .show(ui, |ui| {
                         ui.set_max_width(340.0);

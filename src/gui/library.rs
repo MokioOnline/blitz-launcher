@@ -56,7 +56,7 @@ pub fn draw_library(ui: &mut Ui, cx: &mut Cx) {
             ui.add_space(60.0);
             ui.add(egui::Image::new((cx.st.logo.id(), egui::vec2(120.0, 120.0))).rounding(60.0));
             ui.label(bold("No instances yet", 24.0));
-            ui.label(reg("Create one to pick a Minecraft version and a mod loader, then press Play.", 14.0).color(MUTED));
+            ui.label(reg("Create one to pick a Minecraft version and a mod loader, then press Play.", 14.0).color(MUTED()));
             if btn(ui, "Create your first instance", Kind::Primary, true, egui::vec2(260.0, 46.0)).clicked() {
                 cx.st.create = Some(CreateState::new(cx.h, cx.snap));
             }
@@ -102,9 +102,9 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
     let pad = 16.0;
     let inner = (w - 2.0 - pad * 2.0).max(120.0);
     egui::Frame::none()
-        .fill(PANEL)
+        .fill(PANEL())
         .rounding(14.0)
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .stroke(Stroke::new(1.0_f32, LINE()))
         .inner_margin(Margin::same(pad))
         .show(ui, |ui| {
             ui.set_width(inner);
@@ -116,9 +116,9 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
             ui.painter().rect_filled(bar, 2.0, accent);
 
             let (dot_col, state_txt) = match st.state.as_str() {
-                "running" => (GREEN, "Running"),
-                "installing" => (AMBER, "Installing"),
-                _ => (MUTED, "Ready"),
+                "running" => (GREEN(), "Running"),
+                "installing" => (AMBER(), "Installing"),
+                _ => (MUTED(), "Ready"),
             };
             let name = fit(ui, &i.inst.name, font_bold(18.0), inner);
             ui.label(bold(name, 18.0));
@@ -128,16 +128,16 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
                 ui.painter().circle_filled(r.center(), 4.0, dot_col);
                 ui.label(med(state_txt, 12.0).color(dot_col));
                 ui.add_space(6.0);
-                tag(ui, &loader_name(&i.inst.loader), rgba(0xffffff, 0.07), TEXT);
-                tag(ui, &i.inst.mc, rgba(0xffffff, 0.07), MUTED);
+                tag(ui, &loader_name(&i.inst.loader), overlay(0.07), TEXT());
+                tag(ui, &i.inst.mc, overlay(0.07), MUTED());
             });
 
             if st.state == "installing" {
                 progress(ui, st.done, st.total);
-                ui.label(reg(fit(ui, &prog_text(i), font_reg(12.0), inner), 12.0).color(MUTED));
+                ui.label(reg(fit(ui, &prog_text(i), font_reg(12.0), inner), 12.0).color(MUTED()));
             }
             if !st.err.is_empty() {
-                ui.label(reg(st.err.clone(), 12.0).color(DANGER));
+                ui.label(reg(st.err.clone(), 12.0).color(DANGER()));
             }
 
             // primary action
@@ -256,22 +256,22 @@ pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
     });
     if inst.status.state == "installing" {
         progress(ui, inst.status.done, inst.status.total);
-        ui.label(reg(prog_text(&inst), 12.0).color(MUTED));
+        ui.label(reg(prog_text(&inst), 12.0).color(MUTED()));
     }
     if !inst.status.err.is_empty() {
-        ui.label(reg(inst.status.err.clone(), 12.5).color(DANGER));
+        ui.label(reg(inst.status.err.clone(), 12.5).color(DANGER()));
     }
     egui::Frame::none()
-        .fill(rgba(0x04030c, 0.85))
+        .fill(alpha(FIELD_BG(), 0.85))
         .rounding(14.0)
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .stroke(Stroke::new(1.0_f32, LINE()))
         .inner_margin(Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_min_height((ui.available_height() - 28.0).max(120.0));
             ui.set_width(ui.available_width());
             let s = h.sh.lock().unwrap();
             if s.logs.is_empty() {
-                ui.label(reg("Nothing yet. Press Play to start the game; its output shows up here.", 13.0).color(MUTED));
+                ui.label(reg("Nothing yet. Press Play to start the game; its output shows up here.", 13.0).color(MUTED()));
             }
             let n = s.logs.len();
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -280,11 +280,11 @@ pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
                     let l = s.logs[k].replace('\t', "    ");
                     let low = l.to_lowercase();
                     let col = if low.contains("error") || low.contains("exception") || low.contains("fatal") {
-                        DANGER
+                        DANGER()
                     } else if low.contains("warn") {
-                        AMBER
+                        AMBER()
                     } else {
-                        rgb(0xcfcdf0)
+                        soft_text()
                     };
                     ui.add(egui::Label::new(mono(l, 12.0).color(col)).wrap_mode(egui::TextWrapMode::Extend));
                 }

@@ -47,7 +47,7 @@ fn scrim(ctx: &egui::Context) {
         .show(ctx, |ui| {
             let r = ctx.screen_rect();
             ui.allocate_rect(r, Sense::click_and_drag());
-            ui.painter().rect_filled(r, 0.0, rgba(0x04030c, 0.72));
+            ui.painter().rect_filled(r, 0.0, alpha(FIELD_BG(), 0.72));
         });
 }
 
@@ -63,7 +63,7 @@ pub fn dialog(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut U
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .frame(
             egui::Frame::window(&ctx.style())
-                .fill(PANEL)
+                .fill(PANEL())
                 .inner_margin(Margin::same(26.0)),
         )
         .show(ctx, |ui| {
@@ -314,9 +314,9 @@ pub fn draw_create(cx: &mut Cx) {
         ui.horizontal_wrapped(|ui| {
             for (id, title, _, off) in LOADERS.iter() {
                 let on = c.loader == *id;
-                let b = egui::Button::new(med(*title, 13.5).color(if on { TEXT } else { MUTED }))
-                    .fill(if on { rgba(0x8b5cf6, 0.2) } else { rgba(0xffffff, 0.04) })
-                    .stroke(egui::Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET } else { LINE }))
+                let b = egui::Button::new(med(*title, 13.5).color(if on { TEXT() } else { MUTED() }))
+                    .fill(if on { alpha(VIOLET(), 0.2) } else { overlay(0.04) })
+                    .stroke(egui::Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET() } else { LINE() }))
                     .rounding(18.0)
                     .min_size(egui::vec2(0.0, 34.0));
                 if ui.add_enabled(!*off, b).clicked() && !on {
@@ -349,7 +349,7 @@ pub fn draw_create(cx: &mut Cx) {
                 snap_changed = true;
             }
         });
-        egui::Frame::none().fill(FIELD_BG).rounding(12.0).stroke(egui::Stroke::new(1.0_f32, LINE)).show(ui, |ui| {
+        egui::Frame::none().fill(FIELD_BG()).rounding(12.0).stroke(egui::Stroke::new(1.0_f32, LINE())).show(ui, |ui| {
             ui.set_width(w - 2.0);
             egui::ScrollArea::vertical().id_salt("vlist").max_height(150.0).min_scrolled_height(150.0).show(ui, |ui| {
                 if vis.is_empty() {
@@ -362,7 +362,7 @@ pub fn draw_create(cx: &mut Cx) {
                     } else {
                         "No matching versions".to_string()
                     };
-                    ui.label(reg(msg, 13.0).color(MUTED));
+                    ui.label(reg(msg, 13.0).color(MUTED()));
                 }
                 for (id, kind) in vis.iter().take(500) {
                     let on = *id == c.mc;
@@ -411,7 +411,7 @@ pub fn draw_create(cx: &mut Cx) {
         ui.spacing_mut().slider_width = w - 10.0;
         ui.add(egui::Slider::new(&mut c.mem, 1024..=16384).step_by(512.0).show_value(false));
         if !c.status.is_empty() {
-            ui.label(reg(c.status.clone(), 12.5).color(MUTED));
+            ui.label(reg(c.status.clone(), 12.5).color(MUTED()));
         }
         let can = !c.submitting && !c.mc.is_empty() && (c.loader == "vanilla" || !c.lv.is_empty());
         ui.horizontal(|ui| {
@@ -530,7 +530,7 @@ pub fn draw_edit(cx: &mut Cx) {
         ui.horizontal(|ui| {
             let fw = (w - 170.0) / 2.0;
             num_field(ui, &mut e.w, "Width", fw);
-            ui.label(reg("×", 14.0).color(MUTED));
+            ui.label(reg("×", 14.0).color(MUTED()));
             num_field(ui, &mut e.h, "Height", fw);
             ui.checkbox(&mut e.full, reg("Fullscreen", 13.5));
         });
@@ -594,7 +594,7 @@ pub fn draw_confirm(cx: &mut Cx) {
     let mut ok = false;
     dialog(ctx, "confirm-dialog", 440.0, |ui| {
         ui.label(bold(d.title.clone(), 19.0));
-        ui.label(RichText::new(d.msg.clone()).size(14.0).color(MUTED));
+        ui.label(RichText::new(d.msg.clone()).size(14.0).color(MUTED()));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

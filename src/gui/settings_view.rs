@@ -1,6 +1,6 @@
 //! Settings screen.
 
-use eframe::egui::{self, Align, Align2, Id, Layout, Painter, Pos2, Rect, Sense, Stroke, Ui};
+use eframe::egui::{self, Align, Align2, Id, Layout, Order, Painter, Pos2, Rect, Sense, Stroke, Ui};
 
 use super::dialogs::{ConfirmAction, ConfirmDlg};
 use super::theme::*;
@@ -45,19 +45,14 @@ impl Section {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Section::Account => "Who you are signed in as.",
+            Section::Account => "Your Minecraft accounts, and removing Blitz.",
             Section::General => "Java, memory and the game window.",
             Section::Client => "The in-game Blitz Client.",
             Section::Launcher => "How Blitz itself behaves.",
             Section::Customize => "Make Blitz look the way you like.",
             Section::Developer => "Tools for mod and pack projects.",
-            Section::Data => "Where your files live, and wiping them.",
+            Section::Data => "Where your game files live.",
         }
-    }
-
-    /// Only these pages have fields that the Save button stores.
-    fn has_save(self) -> bool {
-        matches!(self, Section::General | Section::Launcher | Section::Developer)
     }
 }
 
@@ -92,6 +87,8 @@ impl SideMode {
 
 pub struct SetState {
     pub section: Section,
+    /// Which page of Customize is open.
+    pub custom: super::customize_view::Page,
     pub side: SideMode,
     java: String,
     jvm: String,
@@ -103,12 +100,15 @@ pub struct SetState {
     console: bool,
     auto_update: bool,
     developer: bool,
+    multi_account: bool,
+    auto_play_client: bool,
 }
 
 impl SetState {
     pub fn new() -> SetState {
         SetState {
             section: Section::General,
+            custom: super::customize_view::Page::Home,
             side: SideMode::Full,
             java: String::new(),
             jvm: String::new(),
@@ -120,6 +120,8 @@ impl SetState {
             console: false,
             auto_update: true,
             developer: false,
+            multi_account: false,
+            auto_play_client: false,
         }
     }
 
@@ -133,6 +135,8 @@ impl SetState {
         self.console = st.console_on_launch;
         self.auto_update = st.auto_update;
         self.developer = st.developer;
+        self.multi_account = st.multi_account;
+        self.auto_play_client = st.auto_play_client;
     }
 }
 
@@ -223,8 +227,8 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
 
     if mode != SideMode::Closed {
-        p.rect_filled(rect, 18.0, PANEL);
-        p.rect_stroke(rect, 18.0, Stroke::new(1.0_f32, LINE));
+        p.rect_filled(rect, 18.0, PANEL());
+        p.rect_stroke(rect, 18.0, Stroke::new(1.0_f32, LINE()));
     }
 
     // the button that moves the sidebar through its three positions
@@ -239,10 +243,10 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
     };
     let brect = Rect::from_min_size(egui::pos2(bx, by), egui::vec2(TOGGLE, TOGGLE));
     let bresp = ui.interact(brect, Id::new("settings_side_toggle"), Sense::click());
-    let (bfill, bstroke) = if bresp.hovered() { (rgba(0xffffff, 0.09), rgb(0x4a45a0)) } else { (rgba(0xffffff, 0.05), LINE) };
+    let (bfill, bstroke) = if bresp.hovered() { (overlay(0.09), line_hot()) } else { (overlay(0.05), LINE()) };
     p.rect_filled(brect, 10.0, bfill);
     p.rect_stroke(brect, 10.0, Stroke::new(1.0_f32, bstroke));
-    toggle_icon(&p, brect.center(), mode, if bresp.hovered() { TEXT } else { MUTED });
+    toggle_icon(&p, brect.center(), mode, if bresp.hovered() { TEXT() } else { MUTED() });
     let tip = match mode {
         SideMode::Full => "Shrink to icons",
         SideMode::Icons => "Hide the sidebar",
@@ -261,7 +265,7 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
             Align2::LEFT_CENTER,
             "Settings",
             font_bold(16.0),
-            TEXT,
+            TEXT(),
         );
     }
 
@@ -272,16 +276,16 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
         let resp = ui.interact(r, Id::new(("settings_side_item", i)), Sense::click());
         let active = cx.st.set.section == *sec;
         if active {
-            p.rect_filled(r, 12.0, rgba(0x8b5cf6, 0.16));
+            p.rect_filled(r, 12.0, alpha(VIOLET(), 0.16));
             p.rect_filled(
                 Rect::from_min_size(egui::pos2(r.left(), r.top() + 9.0), egui::vec2(3.0, r.height() - 18.0)),
                 1.5,
-                VIOLET,
+                VIOLET(),
             );
         } else if resp.hovered() {
-            p.rect_filled(r, 12.0, rgba(0xffffff, 0.05));
+            p.rect_filled(r, 12.0, overlay(0.05));
         }
-        let col = if active || resp.hovered() { TEXT } else { MUTED };
+        let col = if active || resp.hovered() { TEXT() } else { MUTED() };
         if mode == SideMode::Full {
             section_icon(&p, *sec, r.left() + 14.0, r.center().y - 10.0, col);
             p.text(egui::pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, sec.title(), font_med(14.5), col);
@@ -292,6 +296,10 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
         let resp = if mode == SideMode::Icons { resp.on_hover_text(sec.title()) } else { resp };
         if resp.clicked() {
             cx.st.set.section = *sec;
+            if *sec == Section::Customize {
+                // clicking Customize always starts at its front page
+                cx.st.set.custom = super::customize_view::Page::Home;
+            }
         }
     }
 }
@@ -318,23 +326,82 @@ pub fn draw_settings(ui: &mut Ui, cx: &mut Cx) {
             ui.spacing_mut().item_spacing.x = 10.0;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 centered(ui, 700.0, |ui, w| draw_section(ui, cx, w));
-                ui.add_space(40.0);
+                // room to scroll the last panel clear of the floating Save button
+                ui.add_space(96.0);
             });
         });
+    });
+    if save_button(ui.ctx()) {
+        save_settings(cx);
+    }
+}
+
+/// The Save button floats in the bottom right corner of the window, whichever page is open.
+fn save_button(ctx: &egui::Context) -> bool {
+    let mut clicked = false;
+    egui::Area::new(Id::new("settings_save"))
+        .order(Order::Middle)
+        .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-28.0, -24.0))
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .rounding(12.0)
+                .shadow(egui::Shadow {
+                    offset: egui::vec2(0.0, 6.0),
+                    blur: 18.0,
+                    spread: 0.0,
+                    color: egui::Color32::from_black_alpha(140),
+                })
+                .show(ui, |ui| {
+                    clicked = btn(ui, "Save settings", Kind::Primary, true, egui::vec2(170.0, 46.0)).clicked();
+                });
+        });
+    clicked
+}
+
+/// Every page edits the same draft, so one Save stores them all.
+fn save_settings(cx: &mut Cx) {
+    let s = &cx.st.set;
+    let mut req = cx.snap.settings.clone();
+    req.java_path = s.java.clone();
+    req.default_memory_mb = s.mem;
+    req.jvm_args = s.jvm.clone();
+    req.width = s.w.parse().unwrap_or(0);
+    req.height = s.h.parse().unwrap_or(0);
+    req.fullscreen = s.full;
+    req.console_on_launch = s.console;
+    req.auto_update = s.auto_update;
+    req.developer = s.developer;
+    req.multi_account = s.multi_account;
+    req.auto_play_client = s.auto_play_client;
+    cx.h.spawn(move |h| {
+        h.report(h.app.update_settings(req), "Settings saved");
+        h.refresh();
     });
 }
 
 fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
-    let h = cx.h;
     let sec = cx.st.set.section;
+    if sec == Section::Customize {
+        // Customize has its own pages and headers
+        super::customize_view::draw(ui, cx, pw);
+        return;
+    }
     page_header(ui, sec.title(), sec.subtitle());
     let mut wipe: Option<&'static str> = None;
-    let mut save = false;
     let mut open_account = false;
     {
         let s = &mut cx.st.set;
         match sec {
             Section::Account => {
+                panel(ui, pw, false, |ui| {
+                    panel_title(ui, "Multiple accounts", false);
+                    ui.checkbox(&mut s.multi_account, reg("Use more than one Minecraft account", 14.0));
+                    hint(
+                        ui,
+                        "Adds an account menu to the top right of the launcher and the client. It shows your player head and name, and switching to another account takes one click. Press Save to turn it on or off.",
+                    );
+                });
+                ui.add_space(8.0);
                 let name = cx
                     .snap
                     .profile
@@ -344,12 +411,34 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                     .unwrap_or_else(|| if cx.snap.auth.name.is_empty() { "Signed in".into() } else { cx.snap.auth.name.clone() });
                 panel(ui, pw, false, |ui| {
                     panel_title(ui, "Signed in as", false);
-                    ui.label(bold(name, 22.0).color(ACCENT));
+                    ui.label(bold(name, 22.0).color(ACCENT()));
                     hint(ui, "Your skin, cape and sign-in live on the Account page.");
                     ui.add_space(4.0);
                     if btn(ui, "Open account and skin", Kind::Primary, true, egui::vec2(220.0, 42.0)).clicked() {
                         open_account = true;
                     }
+                });
+                ui.add_space(8.0);
+                // always the last thing on this page
+                panel(ui, pw, true, |ui| {
+                    panel_title(ui, "Remove Blitz from this computer", true);
+                    hint(
+                        ui,
+                        "Permanently deletes everything Blitz stored here: all instances, worlds, mods, settings, downloaded Java and game files. This cannot be undone. Back up any worlds you want to keep first (open an instance's Folder).",
+                    );
+                    ui.label(reg("Type DELETE to unlock", 14.0));
+                    field(ui, &mut s.confirm, "", pw - 42.0);
+                    let ok = s.confirm == "DELETE";
+                    ui.horizontal(|ui| {
+                        let bw = (pw - 42.0 - 10.0) / 2.0;
+                        if btn(ui, "Erase all data", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
+                            wipe = Some("data");
+                        }
+                        if btn(ui, "Uninstall Blitz completely", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
+                            wipe = Some("uninstall");
+                        }
+                    });
+                    hint(ui, "\"Erase all data\" keeps the program. \"Uninstall\" also deletes the Blitz program file itself.");
                 });
             }
             Section::General => {
@@ -400,6 +489,11 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                     panel_title(ui, "Launcher", false);
                     ui.checkbox(&mut s.console, reg("Open the game log when I press Play", 14.0));
                     ui.checkbox(&mut s.auto_update, reg("Update Blitz automatically when a new version is released", 14.0));
+                    ui.checkbox(&mut s.auto_play_client, reg("Start the Blitz Client as soon as Blitz opens", 14.0));
+                    hint(
+                        ui,
+                        "Blitz opens in client mode, uses your saved sign-in, downloads the right Java and Minecraft files for this computer (Windows or Linux) if they are missing, and starts the game. You only sign in with Microsoft once, the first time. Press Save to apply.",
+                    );
                     ui.horizontal(|ui| {
                         if btn_small(ui, "Check for updates now", Kind::Ghost, true, egui::vec2(190.0, 30.0)).clicked() {
                             crate::updater::request_check();
@@ -409,12 +503,7 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                     hint(ui, &format!("This is Blitz {}.", crate::updater::VERSION));
                 });
             }
-            Section::Customize => {
-                panel(ui, pw, false, |ui| {
-                    panel_title(ui, "Appearance", false);
-                    hint(ui, "Blitz uses its dark violet theme for now. Themes and other ways to customize the launcher will show up here.");
-                });
-            }
+            Section::Customize => {}
             Section::Developer => {
                 panel(ui, pw, false, |ui| {
                     panel_title(ui, "Developer", false);
@@ -434,32 +523,7 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                         hint(ui, &format!("Game data is stored in {}", cx.snap.data_dir));
                     }
                 });
-                ui.add_space(8.0);
-                panel(ui, pw, true, |ui| {
-                    panel_title(ui, "Remove Blitz from this computer", true);
-                    hint(
-                        ui,
-                        "Permanently deletes everything Blitz stored here: all instances, worlds, mods, settings, downloaded Java and game files. This cannot be undone. Back up any worlds you want to keep first (open an instance's Folder).",
-                    );
-                    ui.label(reg("Type DELETE to unlock", 14.0));
-                    field(ui, &mut s.confirm, "", pw - 42.0);
-                    let ok = s.confirm == "DELETE";
-                    ui.horizontal(|ui| {
-                        let bw = (pw - 42.0 - 10.0) / 2.0;
-                        if btn(ui, "Erase all data", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
-                            wipe = Some("data");
-                        }
-                        if btn(ui, "Uninstall Blitz completely", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
-                            wipe = Some("uninstall");
-                        }
-                    });
-                    hint(ui, "\"Erase all data\" keeps the program. \"Uninstall\" also deletes the Blitz program file itself.");
-                });
             }
-        }
-        if sec.has_save() {
-            ui.add_space(8.0);
-            save = button_row(ui, 44.0, &[("Save settings", Kind::Primary, true, 190.0)]).is_some();
         }
     }
     if open_account {
@@ -467,24 +531,6 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         cx.st.console_id.clear();
         cx.h.set_console("");
         cx.h.load_profile();
-    }
-    if save {
-        // every page edits the same draft, so one Save stores them all
-        let s = &cx.st.set;
-        let mut req = cx.snap.settings.clone();
-        req.java_path = s.java.clone();
-        req.default_memory_mb = s.mem;
-        req.jvm_args = s.jvm.clone();
-        req.width = s.w.parse().unwrap_or(0);
-        req.height = s.h.parse().unwrap_or(0);
-        req.fullscreen = s.full;
-        req.console_on_launch = s.console;
-        req.auto_update = s.auto_update;
-        req.developer = s.developer;
-        h.spawn(move |h| {
-            h.report(h.app.update_settings(req), "Settings saved");
-            h.refresh();
-        });
     }
     if let Some(mode) = wipe {
         let (msg, ok) = if mode == "uninstall" {

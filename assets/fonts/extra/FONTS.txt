@@ -1,0 +1,19 @@
+Fonts bundled with Blitz (all free to use and redistribute):
+
+Monocraft (Minecraft-style) ........ SIL Open Font License 1.1  (github.com/IdreesInc/Monocraft)
+Poppins (the default) .............. SIL Open Font License 1.1
+Roboto ............................. Apache License 2.0
+Open Sans .......................... Apache License 2.0
+Montserrat ......................... SIL Open Font License 1.1
+Cantarell .......................... SIL Open Font License 1.1
+Oxygen ............................. SIL Open Font License 1.1
+Quicksand .......................... SIL Open Font License 1.1
+Comfortaa .......................... SIL Open Font License 1.1
+Dosis .............................. SIL Open Font License 1.1
+Bebas Neue ......................... SIL Open Font License 1.1
+Lobster ............................ SIL Open Font License 1.1
+Liberation Serif ................... SIL Open Font License 1.1
+DejaVu Serif ....................... Bitstream Vera / DejaVu license (free)
+JetBrains Mono ..................... SIL Open Font License 1.1
+Hack ............................... MIT License
+mononoki ........................... SIL Open Font License 1.1

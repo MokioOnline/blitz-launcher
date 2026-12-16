@@ -30,9 +30,9 @@ pub fn pretty(rel: &str) -> String {
 /// A rounded, bordered surface.
 pub fn card(margin: impl Into<Margin>) -> egui::Frame {
     egui::Frame::none()
-        .fill(PANEL)
+        .fill(PANEL())
         .rounding(Rounding::same(16.0))
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .stroke(Stroke::new(1.0_f32, LINE()))
         .inner_margin(margin)
 }
 
@@ -154,8 +154,8 @@ pub fn checker(p: &Painter, rect: Rect, size: f32) {
     if vis.width() <= 0.0 || vis.height() <= 0.0 {
         return;
     }
-    p.rect_filled(vis, 0.0, rgb(0x24223f));
-    let light = rgb(0x2f2d52);
+    p.rect_filled(vis, 0.0, PANEL2());
+    let light = LINE();
     let x0 = ((vis.left() - rect.left()) / size).floor().max(0.0) as i32;
     let x1 = ((vis.right() - rect.left()) / size).ceil() as i32;
     let y0 = ((vis.top() - rect.top()) / size).floor().max(0.0) as i32;
@@ -175,12 +175,12 @@ pub fn pack_icon(p: &Painter, rect: Rect, tex: Option<&TextureHandle>, name: &st
     match tex {
         Some(t) => {
             p.image(t.id(), rect, uv_full(), Color32::WHITE);
-            p.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, LINE));
+            p.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, LINE()));
         }
         None => {
-            p.rect_filled(rect, (rect.width() * 0.16).min(14.0), rgb(0x2a2561));
+            p.rect_filled(rect, (rect.width() * 0.16).min(14.0), lerp(PANEL2(), VIOLET(), 0.25));
             let ch = name.chars().next().unwrap_or('P').to_uppercase().to_string();
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, ch, font_bold(rect.width() * 0.42), ACCENT);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, ch, font_bold(rect.width() * 0.42), ACCENT());
         }
     }
 }
@@ -192,21 +192,21 @@ pub fn pack_icon(p: &Painter, rect: Rect, tex: Option<&TextureHandle>, name: &st
 /// A row of equal choices in one rounded bar; returns the one clicked.
 pub fn segmented(ui: &mut Ui, salt: &str, labels: &[&str], sel: usize) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-    ui.painter().rect_filled(rect, 11.0, FIELD_BG);
-    ui.painter().rect_stroke(rect, 11.0, Stroke::new(1.0_f32, LINE));
+    ui.painter().rect_filled(rect, 11.0, FIELD_BG());
+    ui.painter().rect_stroke(rect, 11.0, Stroke::new(1.0_f32, LINE()));
     let cw = rect.width() / labels.len().max(1) as f32;
     let mut clicked = None;
     for (i, l) in labels.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + vec2(cw * i as f32, 0.0), vec2(cw, rect.height())).shrink(3.0);
         let resp = ui.interact(r, ui.id().with((salt, i)), Sense::click());
         if i == sel {
-            ui.painter().rect_filled(r, 8.0, VIOLET);
+            ui.painter().rect_filled(r, 8.0, VIOLET());
         } else if resp.hovered() {
-            ui.painter().rect_filled(r, 8.0, rgba(0xffffff, 0.06));
+            ui.painter().rect_filled(r, 8.0, overlay(0.06));
         }
         let label = fit(ui, l, font_med(13.5), r.width() - 8.0);
         ui.painter()
-            .text(r.center(), egui::Align2::CENTER_CENTER, label, font_med(13.5), if i == sel { Color32::WHITE } else { MUTED });
+            .text(r.center(), egui::Align2::CENTER_CENTER, label, font_med(13.5), if i == sel { ON_PRIMARY() } else { MUTED() });
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             clicked = Some(i);
         }
@@ -216,9 +216,9 @@ pub fn segmented(ui: &mut Ui, salt: &str, labels: &[&str], sel: usize) -> Option
 
 /// A small pill used for filters.
 pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let b = egui::Button::new(med(text, 13.0).color(if on { Color32::WHITE } else { MUTED }))
-        .fill(if on { VIOLET } else { rgba(0xffffff, 0.05) })
-        .stroke(Stroke::new(1.0_f32, if on { rgb(0xa98bff) } else { LINE }))
+    let b = egui::Button::new(med(text, 13.0).color(if on { ON_PRIMARY() } else { MUTED() }))
+        .fill(if on { VIOLET() } else { overlay(0.05) })
+        .stroke(Stroke::new(1.0_f32, if on { primary_edge() } else { LINE() }))
         .rounding(Rounding::same(14.0));
     ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -228,15 +228,15 @@ pub fn tool_button(ui: &mut Ui, tool: Tool, on: bool, label: &str, key: &str) ->
     let (rect, resp) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::click());
     let p = ui.painter();
     let fill = if on {
-        VIOLET
+        VIOLET()
     } else if resp.hovered() {
-        rgba(0xffffff, 0.09)
+        overlay(0.09)
     } else {
-        rgba(0xffffff, 0.04)
+        overlay(0.04)
     };
     p.rect_filled(rect, 12.0, fill);
-    p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, if on { rgb(0xa98bff) } else { LINE }));
-    tool_icon(p, tool, rect.center(), if on { Color32::WHITE } else { TEXT });
+    p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, if on { primary_edge() } else { LINE() }));
+    tool_icon(p, tool, rect.center(), if on { ON_PRIMARY() } else { TEXT() });
     resp.on_hover_text(format!("{}  ({})", label, key)).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

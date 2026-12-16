@@ -138,24 +138,24 @@ fn game_of<'a>(cx: &'a Cx, p: &Project) -> Option<&'a InstView> {
 
 /// A short status for a project: text and colour.
 fn status_of(p: &Project, inst: Option<&InstView>, rt: &RtView) -> (String, Color32) {
-    let Some(i) = inst else { return ("Choose a game version".into(), AMBER) };
+    let Some(i) = inst else { return ("Choose a game version".into(), AMBER()) };
     match i.status.state.as_str() {
         "installing" => {
             let t = if i.status.phase.is_empty() { "Setting up the game…".to_string() } else { i.status.phase.clone() };
-            (t, ACCENT)
+            (t, ACCENT())
         }
         "running" => {
             if rt.phase == Phase::Building {
-                ("Running · building…".into(), ACCENT)
+                ("Running · building…".into(), ACCENT())
             } else if !rt.restart.is_empty() {
-                ("Running · restart needed".into(), AMBER)
+                ("Running · restart needed".into(), AMBER())
             } else if p.kind == Kind::Mod {
-                ("Running · live updates on".into(), GREEN)
+                ("Running · live updates on".into(), GREEN())
             } else {
-                ("Running".into(), GREEN)
+                ("Running".into(), GREEN())
             }
         }
-        _ => ("Ready".into(), MUTED),
+        _ => ("Ready".into(), MUTED()),
     }
 }
 
@@ -184,34 +184,34 @@ fn draw_list(ui: &mut Ui, cx: &mut Cx) {
                     ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
                     let (rect, resp) = ui.allocate_exact_size(vec2(320.0, 112.0), Sense::click());
                     let hov = resp.hovered();
-                    ui.painter().rect_filled(rect, 16.0, rgba(0x8b5cf6, if hov { 0.16 } else { 0.07 }));
-                    ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.5_f32, if hov { ACCENT } else { DIALOG_LINE }));
-                    ui.painter().text(rect.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "+", font_bold(34.0), ACCENT);
-                    ui.painter().text(rect.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "New project", font_med(14.0), TEXT);
+                    ui.painter().rect_filled(rect, 16.0, alpha(VIOLET(), if hov { 0.16 } else { 0.07 }));
+                    ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.5_f32, if hov { ACCENT() } else { DIALOG_LINE() }));
+                    ui.painter().text(rect.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "+", font_bold(34.0), ACCENT());
+                    ui.painter().text(rect.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "New project", font_med(14.0), TEXT());
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         create = true;
                     }
                     for p in projects.iter() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(320.0, 112.0), Sense::click());
                         let hov = resp.hovered();
-                        ui.painter().rect_filled(rect, 16.0, if hov { PANEL2 } else { PANEL });
-                        ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.0_f32, if hov { rgb(0x5b57a8) } else { LINE }));
+                        ui.painter().rect_filled(rect, 16.0, if hov { PANEL2() } else { PANEL() });
+                        ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.0_f32, if hov { line_hot() } else { LINE() }));
                         let inst = game_of(cx, p);
                         let rt = cx.h.app.dev.view(&p.id);
                         let (status, col) = status_of(p, inst, &rt);
                         let tw = rect.width() - 32.0;
                         let name = fit(ui, &p.name, font_bold(16.0), tw);
-                        ui.painter().text(rect.min + vec2(16.0, 26.0), egui::Align2::LEFT_CENTER, name, font_bold(16.0), TEXT);
+                        ui.painter().text(rect.min + vec2(16.0, 26.0), egui::Align2::LEFT_CENTER, name, font_bold(16.0), TEXT());
                         let meta = match inst {
                             Some(i) => format!("{}  ·  Minecraft {}  ·  {}", p.kind.label(), i.inst.mc, loader_name(&i.inst.loader)),
                             None => format!("{}  ·  no game yet", p.kind.label()),
                         };
                         let meta = fit(ui, &meta, font_med(12.0), tw);
-                        ui.painter().text(rect.min + vec2(16.0, 50.0), egui::Align2::LEFT_CENTER, meta, font_med(12.0), ACCENT);
+                        ui.painter().text(rect.min + vec2(16.0, 50.0), egui::Align2::LEFT_CENTER, meta, font_med(12.0), ACCENT());
                         let st = fit(ui, &status, font_reg(12.5), tw);
                         ui.painter().text(rect.min + vec2(16.0, 74.0), egui::Align2::LEFT_CENTER, st, font_reg(12.5), col);
                         let path = fit(ui, &p.path, font_reg(11.5), tw);
-                        ui.painter().text(rect.min + vec2(16.0, 94.0), egui::Align2::LEFT_CENTER, path, font_reg(11.5), MUTED);
+                        ui.painter().text(rect.min + vec2(16.0, 94.0), egui::Align2::LEFT_CENTER, path, font_reg(11.5), MUTED());
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             open = Some(p.id.clone());
                         }
@@ -245,7 +245,7 @@ fn welcome(ui: &mut Ui, create: &mut bool) {
                 ("3", "Press Launch. Save a file and your change is built and applied to the running game; when it cannot be, one button restarts and puts you back in your world."),
             ] {
                 ui.horizontal_top(|ui| {
-                    ui.label(bold(n, 16.0).color(ACCENT));
+                    ui.label(bold(n, 16.0).color(ACCENT()));
                     ui.add(egui::Label::new(reg(t, 14.0)).wrap());
                 });
             }
@@ -372,16 +372,16 @@ fn live_panel(ui: &mut Ui, w: f32, p: &Project, rt: &RtView, running: bool, a: &
         );
         ui.add_space(6.0);
         let (txt, col) = if rt.message.is_empty() {
-            (if running { "Waiting for you to save a file.".to_string() } else { "Press Launch to start the game.".to_string() }, MUTED)
+            (if running { "Waiting for you to save a file.".to_string() } else { "Press Launch to start the game.".to_string() }, MUTED())
         } else {
-            (rt.message.clone(), if rt.ok { TEXT } else { rgb(0xff7b96) })
+            (rt.message.clone(), if rt.ok { TEXT() } else { danger_soft() })
         };
         match rt.phase {
             Phase::Building => {
-                ui.label(med("Building…", 14.0).color(ACCENT));
+                ui.label(med("Building…", 14.0).color(ACCENT()));
             }
             Phase::Applying => {
-                ui.label(med("Applying to the running game…", 14.0).color(ACCENT));
+                ui.label(med("Applying to the running game…", 14.0).color(ACCENT()));
             }
             Phase::Idle => {
                 ui.add(egui::Label::new(reg(txt, 13.5).color(col)).wrap());
@@ -391,9 +391,9 @@ fn live_panel(ui: &mut Ui, w: f32, p: &Project, rt: &RtView, running: bool, a: &
             ui.add_space(8.0);
             egui::Frame::none().fill(rgba(0xffc857, 0.06)).rounding(12.0).stroke(Stroke::new(1.0_f32, rgba(0xffc857, 0.35))).inner_margin(Margin::same(12.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(bold("A restart is needed for the latest changes", 13.5).color(AMBER));
+                ui.label(bold("A restart is needed for the latest changes", 13.5).color(AMBER()));
                 for r in &rt.restart {
-                    ui.add(egui::Label::new(reg(format!("•  {}", r), 12.5).color(MUTED)).wrap());
+                    ui.add(egui::Label::new(reg(format!("•  {}", r), 12.5).color(MUTED())).wrap());
                 }
                 ui.add_space(4.0);
                 hint(ui, "Use “Restart & rejoin” above. The game closes, rebuilds, and opens straight back into the world or server you were in.");
@@ -409,22 +409,22 @@ fn live_panel(ui: &mut Ui, w: f32, p: &Project, rt: &RtView, running: bool, a: &
 fn output_panel(ui: &mut Ui, w: f32, rt: &RtView) {
     panel(ui, w, false, |ui| {
         panel_title(ui, "Build output", false);
-        egui::Frame::none().fill(FIELD_BG).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::same(10.0)).show(ui, |ui| {
+        egui::Frame::none().fill(FIELD_BG()).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE())).inner_margin(Margin::same(10.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical().id_salt("dev-out").max_height(260.0).min_scrolled_height(120.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                 if rt.log.is_empty() {
-                    ui.label(reg("Nothing yet. Build messages show here.", 12.5).color(MUTED));
+                    ui.label(reg("Nothing yet. Build messages show here.", 12.5).color(MUTED()));
                 }
                 for l in &rt.log {
                     let low = l.to_lowercase();
                     let col = if l.starts_with('—') {
-                        TEXT
+                        TEXT()
                     } else if low.contains("error") || low.contains("failed") {
-                        rgb(0xff7b96)
+                        danger_soft()
                     } else if low.contains("warn") {
-                        AMBER
+                        AMBER()
                     } else {
-                        MUTED
+                        MUTED()
                     };
                     ui.add(egui::Label::new(egui::RichText::new(l).font(egui::FontId::monospace(12.0)).color(col)).wrap());
                 }
@@ -446,7 +446,7 @@ fn game_panel(ui: &mut Ui, w: f32, inst: Option<&InstView>, a: &mut Acts) {
             Some(i) => {
                 ui.label(bold(format!("Minecraft {}", i.inst.mc), 16.0));
                 let lv = if i.inst.loader_version.is_empty() { String::new() } else { format!("  {}", i.inst.loader_version) };
-                ui.label(reg(format!("{}{}", loader_name(&i.inst.loader), lv), 13.5).color(MUTED));
+                ui.label(reg(format!("{}{}", loader_name(&i.inst.loader), lv), 13.5).color(MUTED()));
                 ui.add_space(6.0);
                 let bw = ((w - 42.0 - 16.0) / 3.0).floor() - 2.0;
                 ui.horizontal(|ui| {
@@ -613,9 +613,9 @@ fn draw_dialogs(cx: &mut Cx) {
                 ui.horizontal_wrapped(|ui| {
                     for k in Kind::ALL {
                         let on = n.kind == k;
-                        let b = egui::Button::new(med(k.label(), 13.5).color(if on { TEXT } else { MUTED }))
-                            .fill(if on { rgba(0x8b5cf6, 0.2) } else { rgba(0xffffff, 0.04) })
-                            .stroke(Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET } else { LINE }))
+                        let b = egui::Button::new(med(k.label(), 13.5).color(if on { TEXT() } else { MUTED() }))
+                            .fill(if on { alpha(VIOLET(), 0.2) } else { overlay(0.04) })
+                            .stroke(Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET() } else { LINE() }))
                             .rounding(18.0)
                             .min_size(vec2(0.0, 34.0));
                         if ui.add(b).clicked() {
@@ -651,7 +651,7 @@ fn draw_dialogs(cx: &mut Cx) {
         Dlg::Remove { id, name, with_game } => {
             dialog(&ctx, "dev-remove", 500.0, |ui| {
                 ui.label(bold("Remove this project?", 20.0));
-                ui.add(egui::Label::new(reg(format!("\u{201c}{}\u{201d} will be taken out of Blitz. Your project files are never touched.", name), 14.0).color(MUTED)).wrap());
+                ui.add(egui::Label::new(reg(format!("\u{201c}{}\u{201d} will be taken out of Blitz. Your project files are never touched.", name), 14.0).color(MUTED())).wrap());
                 ui.add_space(4.0);
                 ui.checkbox(with_game, reg("Also delete this project's game (any worlds in it are lost)", 14.0));
                 ui.add_space(6.0);

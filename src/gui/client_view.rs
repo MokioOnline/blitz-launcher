@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, Id, Sense, Stroke, Ui};
+use eframe::egui::{self, Id, Sense, Stroke, Ui};
 
 use super::state::Handle;
 use super::theme::*;
@@ -101,9 +101,9 @@ pub fn draw_brand(ui: &mut Ui, cx: &mut Cx) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(3.0);
-            ui.label(bold("Blitz", 25.0).color(ACCENT));
+            ui.label(bold("Blitz", 25.0).color(ACCENT()));
             let cap = if client { "CLIENT MODE" } else { "LAUNCHER MODE" };
-            ui.label(med(cap, 10.0).color(MUTED));
+            ui.label(med(cap, 10.0).color(MUTED()));
         });
     });
     ui.add_space(12.0);
@@ -111,8 +111,8 @@ pub fn draw_brand(ui: &mut Ui, cx: &mut Cx) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 38.0), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, 10.0, FIELD_BG);
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    p.rect_filled(rect, 10.0, FIELD_BG());
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE()));
 
     let pad = 3.0;
     let half = (w - pad * 2.0) / 2.0;
@@ -126,11 +126,11 @@ pub fn draw_brand(ui: &mut Ui, cx: &mut Cx) {
         let resp = ui.interact(cell, Id::new(("mode-half", i)), Sense::click());
         let sel = cx.st.mode == *m;
         if sel {
-            p.rect_filled(cell, 8.0, VIOLET);
+            p.rect_filled(cell, 8.0, VIOLET());
         } else if resp.hovered() {
-            p.rect_filled(cell, 8.0, rgba(0xffffff, 0.06));
+            p.rect_filled(cell, 8.0, overlay(0.06));
         }
-        let col = if sel { Color32::WHITE } else { MUTED };
+        let col = if sel { ON_PRIMARY() } else { MUTED() };
         p.text(cell.center(), egui::Align2::CENTER_CENTER, label, font_bold(13.5), col);
         let tip = if *m == Mode::Client { "Switch to Client mode  (Ctrl+M)" } else { "Switch to Launcher mode  (Ctrl+M)" };
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
@@ -187,16 +187,16 @@ pub fn draw_client(ui: &mut Ui, cx: &mut Cx) {
         // --- Play ---
         panel(ui, w, false, |ui| {
             ui.horizontal(|ui| {
-                tag(ui, &format!("Minecraft {}", mc), rgba(0x8b5cf6, 0.18), ACCENT);
-                tag(ui, "Fabric", rgba(0xffffff, 0.07), ACCENT);
+                tag(ui, &format!("Minecraft {}", mc), alpha(VIOLET(), 0.18), ACCENT());
+                tag(ui, "Fabric", overlay(0.07), ACCENT());
                 if running {
-                    tag(ui, "RUNNING", rgba(0x59e0a0, 0.18), GREEN);
+                    tag(ui, "RUNNING", rgba(0x59e0a0, 0.18), GREEN());
                 }
             });
             ui.add_space(8.0);
             ui.label(bold("Blitz Client", 28.0));
             ui.add_space(2.0);
-            ui.label(reg("Plays Minecraft with the mods from your mods folder, and nothing else.", 14.0).color(MUTED));
+            ui.label(reg("Plays Minecraft with the mods from your mods folder, and nothing else.", 14.0).color(MUTED()));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if running {
@@ -222,7 +222,7 @@ pub fn draw_client(ui: &mut Ui, cx: &mut Cx) {
                 ui.ctx().request_repaint_after(Duration::from_millis(120));
             } else if !err.is_empty() {
                 ui.add_space(10.0);
-                ui.label(reg(&err, 13.0).color(rgb(0xff7b96)));
+                ui.label(reg(&err, 13.0).color(danger_soft()));
             } else if !signed_in {
                 ui.add_space(10.0);
                 hint(ui, "Sign in on the Account page to play.");
@@ -238,7 +238,7 @@ pub fn draw_client(ui: &mut Ui, cx: &mut Cx) {
             ui.horizontal(|ui| {
                 panel_title(ui, "Mods", false);
                 if let Some(s) = &sync {
-                    tag(ui, &format!("{}", s.names.len()), rgba(0xffffff, 0.07), MUTED);
+                    tag(ui, &format!("{}", s.names.len()), overlay(0.07), MUTED());
                 }
             });
             ui.add_space(4.0);
@@ -258,7 +258,7 @@ pub fn draw_client(ui: &mut Ui, cx: &mut Cx) {
             }
             if let Some(s) = &sync {
                 ui.add_space(8.0);
-                let col = if s.warn { AMBER } else { MUTED };
+                let col = if s.warn { AMBER() } else { MUTED() };
                 ui.label(reg(format!("{}  Checked {}.", s.note, ago(s.at.elapsed().as_secs())), 12.5).color(col));
             }
             ui.add_space(12.0);

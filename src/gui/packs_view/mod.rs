@@ -306,18 +306,18 @@ fn draw_list(ui: &mut Ui, cx: &mut Cx) {
                     // the "new pack" card comes first
                     let (rect, resp) = ui.allocate_exact_size(vec2(320.0, 112.0), Sense::click());
                     let hov = resp.hovered();
-                    ui.painter().rect_filled(rect, 16.0, rgba(0x8b5cf6, if hov { 0.16 } else { 0.07 }));
-                    ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.5_f32, if hov { ACCENT } else { DIALOG_LINE }));
-                    ui.painter().text(rect.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "+", font_bold(34.0), ACCENT);
-                    ui.painter().text(rect.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "New texture pack", font_med(14.0), TEXT);
+                    ui.painter().rect_filled(rect, 16.0, alpha(VIOLET(), if hov { 0.16 } else { 0.07 }));
+                    ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.5_f32, if hov { ACCENT() } else { DIALOG_LINE() }));
+                    ui.painter().text(rect.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "+", font_bold(34.0), ACCENT());
+                    ui.painter().text(rect.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "New texture pack", font_med(14.0), TEXT());
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         create = true;
                     }
                     for p in packs.iter() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(320.0, 112.0), Sense::click());
                         let hov = resp.hovered();
-                        ui.painter().rect_filled(rect, 16.0, if hov { PANEL2 } else { PANEL });
-                        ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.0_f32, if hov { rgb(0x5b57a8) } else { LINE }));
+                        ui.painter().rect_filled(rect, 16.0, if hov { PANEL2() } else { PANEL() });
+                        ui.painter().rect_stroke(rect, 16.0, Stroke::new(1.0_f32, if hov { line_hot() } else { LINE() }));
                         let icon = egui::Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(80.0, 80.0));
                         let key = format!("icon:{}", p.id);
                         let app = &cx.h.app;
@@ -326,16 +326,16 @@ fn draw_list(ui: &mut Ui, cx: &mut Cx) {
                         let tx = rect.left() + 110.0;
                         let tw = rect.width() - 126.0;
                         let name = fit(ui, &p.name, font_bold(16.0), tw);
-                        ui.painter().text(egui::pos2(tx, rect.top() + 30.0), egui::Align2::LEFT_CENTER, name, font_bold(16.0), TEXT);
+                        ui.painter().text(egui::pos2(tx, rect.top() + 30.0), egui::Align2::LEFT_CENTER, name, font_bold(16.0), TEXT());
                         let desc = if p.description.is_empty() { "No description".to_string() } else { p.description.clone() };
                         let desc = fit(ui, &desc, font_reg(12.5), tw);
-                        ui.painter().text(egui::pos2(tx, rect.top() + 54.0), egui::Align2::LEFT_CENTER, desc, font_reg(12.5), MUTED);
+                        ui.painter().text(egui::pos2(tx, rect.top() + 54.0), egui::Align2::LEFT_CENTER, desc, font_reg(12.5), MUTED());
                         ui.painter().text(
                             egui::pos2(tx, rect.top() + 82.0),
                             egui::Align2::LEFT_CENTER,
                             format!("Minecraft {}   ·   {} × {} px", p.mc, p.res, p.res),
                             font_med(12.0),
-                            ACCENT,
+                            ACCENT(),
                         );
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             open = Some(p.id.clone());
@@ -365,7 +365,7 @@ fn welcome_card(ui: &mut Ui, create: &mut bool) {
                 ("3", "Press “Use in game” and your pack is switched on."),
             ] {
                 ui.horizontal(|ui| {
-                    ui.label(bold(n, 16.0).color(ACCENT));
+                    ui.label(bold(n, 16.0).color(ACCENT()));
                     ui.label(reg(t, 14.0));
                 });
             }
@@ -421,7 +421,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, t: &mut Top) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(bold(title, 17.0));
-                ui.label(reg(meta, 12.0).color(MUTED));
+                ui.label(reg(meta, 12.0).color(MUTED()));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("More", |ui| {
@@ -439,7 +439,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, t: &mut Top) {
                     }
                 });
                 if insts.is_empty() {
-                    ui.label(reg("Create a game in the Library to switch this pack on", 12.5).color(MUTED));
+                    ui.label(reg("Create a game in the Library to switch this pack on", 12.5).color(MUTED()));
                 } else {
                     if btn(ui, "Use in game", Kind::Primary, true, vec2(120.0, 38.0)).clicked() {
                         t.use_in = Some(insts[ps.inst_sel.min(insts.len() - 1)].0.clone());
@@ -567,7 +567,7 @@ fn empty_studio(ui: &mut Ui, pack: &PackInfo) {
             ui.add_space((ui.available_height() / 2.0 - 150.0).max(10.0));
             ui.label(bold("Pick a texture to start painting", 22.0));
             ui.add_space(2.0);
-            ui.label(reg(format!("{} is ready. Click any texture in the list.", pack.name), 14.0).color(MUTED));
+            ui.label(reg(format!("{} is ready. Click any texture in the list.", pack.name), 14.0).color(MUTED()));
             ui.add_space(14.0);
             for (n, t) in [
                 ("1", "Choose a block, item or mob on the left."),
@@ -576,12 +576,12 @@ fn empty_studio(ui: &mut Ui, pack: &PackInfo) {
             ] {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() / 2.0 - 190.0).max(0.0));
-                    ui.label(bold(n, 15.0).color(ACCENT));
+                    ui.label(bold(n, 15.0).color(ACCENT()));
                     ui.label(reg(t, 14.0));
                 });
             }
             ui.add_space(16.0);
-            ui.label(reg("Shortcuts:  B pencil · E eraser · G fill · I picker · L line · R box · [ ] brush size · Ctrl+Z undo · Ctrl+S save", 12.5).color(MUTED));
+            ui.label(reg("Shortcuts:  B pencil · E eraser · G fill · I picker · L line · R box · [ ] brush size · Ctrl+Z undo · Ctrl+S save", 12.5).color(MUTED()));
         });
     });
 }
@@ -818,7 +818,7 @@ fn dialog_delete(cx: &mut Cx, esc: bool) {
     dialog(cx.ctx, "pk-delete", 440.0, |ui| {
         ui.label(bold(format!("Delete “{}”?", name), 20.0));
         ui.add_space(4.0);
-        ui.label(reg("All of this pack's textures are removed from this computer. This cannot be undone.", 14.0).color(MUTED));
+        ui.label(reg("All of this pack's textures are removed from this computer. This cannot be undone.", 14.0).color(MUTED()));
         ui.add_space(10.0);
         match button_row(ui, 40.0, &[("Delete pack", Kind::Stop, true, 140.0), ("Keep it", Kind::Ghost, true, 110.0)]) {
             Some(0) => yes = true,
@@ -851,7 +851,7 @@ fn dialog_unsaved(cx: &mut Cx, leave: Leave, esc: bool) {
     dialog(cx.ctx, "pk-unsaved", 440.0, |ui| {
         ui.label(bold(format!("Save changes to “{}”?", name), 20.0));
         ui.add_space(4.0);
-        ui.label(reg("You painted on this texture and have not saved it yet.", 14.0).color(MUTED));
+        ui.label(reg("You painted on this texture and have not saved it yet.", 14.0).color(MUTED()));
         ui.add_space(10.0);
         match button_row(
             ui,

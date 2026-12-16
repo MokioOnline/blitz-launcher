@@ -113,8 +113,8 @@ pub fn draw_account(ui: &mut Ui, cx: &mut Cx) {
         ui.vertical(|ui| {
             ui.set_width(240.0);
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(240.0, 340.0), Sense::click_and_drag());
-            ui.painter().rect_filled(rect, 20.0, rgb(0x0d0b22));
-            ui.painter().rect_stroke(rect, 20.0, egui::Stroke::new(1.0_f32, LINE));
+            ui.painter().rect_filled(rect, 20.0, PANEL());
+            ui.painter().rect_stroke(rect, 20.0, egui::Stroke::new(1.0_f32, LINE()));
             if resp.hovered() {
                 let dy = cx.ctx.input(|i| i.raw_scroll_delta.y + i.smooth_scroll_delta.y);
                 if dy != 0.0 {
@@ -159,7 +159,7 @@ pub fn draw_account(ui: &mut Ui, cx: &mut Cx) {
                 }
                 cx.ctx.request_repaint_after(std::time::Duration::from_millis(33));
             } else {
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Loading…", font_reg(13.0), MUTED);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Loading…", font_reg(13.0), MUTED());
             }
             ui.horizontal(|ui| {
                 let walk = cx.st.acct.view.walk;
@@ -177,7 +177,7 @@ pub fn draw_account(ui: &mut Ui, cx: &mut Cx) {
             if let Some(p) = &profile {
                 ui.vertical_centered(|ui| {
                     ui.label(bold(p.name.clone(), 18.0));
-                    ui.label(reg(p.id.clone(), 11.5).color(MUTED));
+                    ui.label(reg(p.id.clone(), 11.5).color(MUTED()));
                 });
             }
         });
@@ -200,7 +200,7 @@ pub fn draw_account(ui: &mut Ui, cx: &mut Cx) {
                         .and_then(|p| p.file_name())
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| "No file chosen".to_string());
-                    ui.label(reg(fname, 13.0).color(MUTED));
+                    ui.label(reg(fname, 13.0).color(MUTED()));
                 });
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut cx.st.acct.slim, false, reg("Classic (4px arms)", 13.5));
@@ -263,7 +263,7 @@ pub fn draw_account(ui: &mut Ui, cx: &mut Cx) {
                 } else {
                     cx.st.acct.name_info.clone()
                 };
-                ui.label(reg(info, 12.5).color(MUTED));
+                ui.label(reg(info, 12.5).color(MUTED()));
                 let nm = cx.st.acct.name.trim().to_string();
                 ui.horizontal(|ui| {
                     if btn(ui, "Check availability", Kind::Ghost, !nm.is_empty(), egui::vec2(190.0, 42.0)).clicked() {

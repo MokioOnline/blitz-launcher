@@ -34,6 +34,9 @@ pub struct Account {
     pub mc_token: String, // Minecraft access token
     #[serde(rename = "mcExpires")]
     pub mc_expires: i64, // unix seconds
+    /// Mojang texture URL of the skin, only used to draw the player's head in the account menu.
+    #[serde(rename = "skinUrl")]
+    pub skin_url: String,
 }
 
 pub fn unix_now() -> i64 {
@@ -68,12 +71,22 @@ pub struct AuthInner {
     pub verify_err: String,
     pub verified_at: Option<Instant>,
     pub flow: Option<Arc<Flow>>,
+    /// Other accounts signed in on this computer (the active one is `acct`).
+    pub saved: Vec<Account>,
 }
 
 impl AuthInner {
-    pub fn new(acct: Option<Account>) -> AuthInner {
-        AuthInner { acct, verified: false, verify_err: String::new(), verified_at: None, flow: None }
+    pub fn new(acct: Option<Account>, saved: Vec<Account>) -> AuthInner {
+        AuthInner { acct, verified: false, verify_err: String::new(), verified_at: None, flow: None, saved }
     }
+}
+
+/// An account that can be switched to, as the window sees it.
+#[derive(Clone, Debug, Default)]
+pub struct SavedAcct {
+    pub name: String,
+    pub uuid: String,
+    pub skin_url: String,
 }
 
 /// What the window needs to know about the sign-in.
@@ -83,6 +96,9 @@ pub struct AuthState {
     pub verifying: bool,
     pub name: String,
     pub uuid: String,
+    pub skin_url: String,
+    /// The other accounts that can be switched to.
+    pub saved: Vec<SavedAcct>,
     pub verify_error: String,
     pub flow: Option<FlowState>,
 }
@@ -94,6 +110,13 @@ pub fn read_account(root: &Path) -> Option<Account> {
         return None;
     }
     Some(a)
+}
+
+/// The other saved accounts (`accounts.json`).
+pub fn read_saved(root: &Path) -> Vec<Account> {
+    let Ok(b) = fs::read(root.join("accounts.json")) else { return Vec::new() };
+    let list: Vec<Account> = serde_json::from_slice(&b).unwrap_or_default();
+    list.into_iter().filter(|a| !a.name.is_empty() && !a.uuid.is_empty() && !a.refresh.is_empty()).collect()
 }
 
 /* ------------------------------------------------------------------ */
@@ -216,9 +239,16 @@ fn complete_login(ms_access: &str, ms_refresh: &str) -> Result<Account> {
     // the profile is what proves this account owns Minecraft: Java Edition
     #[derive(Deserialize, Default)]
     #[serde(default)]
+    struct ProfSkin {
+        state: String,
+        url: String,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
     struct Prof {
         id: String,
         name: String,
+        skins: Vec<ProfSkin>,
     }
     let bearer = format!("Bearer {}", mc.access_token);
     let r = send(
@@ -234,12 +264,19 @@ fn complete_login(ms_access: &str, ms_refresh: &str) -> Result<Account> {
     if r.status != 200 || prof.id.is_empty() || prof.name.is_empty() {
         return Err(Error::coded("failed", format!("Could not read the Minecraft profile (HTTP {}).", r.status)));
     }
+    let skin_url = prof
+        .skins
+        .iter()
+        .find(|s| s.state == "ACTIVE")
+        .map(|s| crate::profile::texture_url(&s.url))
+        .unwrap_or_default();
     Ok(Account {
         name: prof.name,
         uuid: prof.id,
         refresh: ms_refresh.to_string(),
         mc_token: mc.access_token,
         mc_expires: unix_now() + mc.expires_in,
+        skin_url,
     })
 }
 
@@ -259,15 +296,49 @@ impl App {
         self.root.join("account.json")
     }
 
+    fn saved_file(&self) -> std::path::PathBuf {
+        self.root.join("accounts.json")
+    }
+
+    fn write_saved(&self, list: &[Account]) {
+        if list.is_empty() {
+            let _ = fs::remove_file(self.saved_file());
+        } else if let Ok(b) = serde_json::to_vec_pretty(list) {
+            let _ = util::write_private(&self.saved_file(), &b);
+        }
+    }
+
     /// Store (or, with None, forget) the signed-in account. Only called with an account that
     /// Microsoft and Mojang just confirmed, so it also marks the sign-in as verified.
+    /// When a different account was active it is kept in the saved list, so it can be switched back to.
     pub fn set_account(&self, acct: Option<Account>) {
-        {
+        let saved_now = {
             let mut a = self.auth.lock().unwrap();
+            let mut changed = false;
+            if let Some(new) = &acct {
+                if let Some(old) = a.acct.take() {
+                    if old.uuid != new.uuid && !old.uuid.is_empty() && !old.refresh.is_empty() {
+                        a.saved.retain(|s| s.uuid != old.uuid);
+                        a.saved.push(old);
+                        changed = true;
+                    }
+                }
+                let before = a.saved.len();
+                a.saved.retain(|s| s.uuid != new.uuid);
+                changed |= a.saved.len() != before;
+            }
             a.acct = acct.clone();
             a.verified = acct.is_some();
             a.verified_at = Some(Instant::now());
             a.verify_err = String::new();
+            if changed {
+                Some(a.saved.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(list) = saved_now {
+            self.write_saved(&list);
         }
         match acct {
             None => {
@@ -277,6 +348,41 @@ impl App {
                 if let Ok(b) = serde_json::to_vec_pretty(&a) {
                     let _ = util::write_private(&self.account_file(), &b);
                 }
+            }
+        }
+    }
+
+    /// Stop keeping a saved (not active) account.
+    pub fn remove_saved(&self, uuid: &str) {
+        let list = {
+            let mut a = self.auth.lock().unwrap();
+            a.saved.retain(|s| s.uuid != uuid);
+            a.saved.clone()
+        };
+        self.write_saved(&list);
+    }
+
+    /// Make a saved account the active one. The account is checked with Microsoft first, so a
+    /// dead sign-in never replaces a working one.
+    pub fn switch_account(&self, uuid: &str) -> Result<String> {
+        let _g = self.refresh_lock.lock().unwrap();
+        let target = { self.auth.lock().unwrap().saved.iter().find(|s| s.uuid == uuid).cloned() };
+        let target = target.ok_or_else(|| Error::new("That account is not saved any more."))?;
+        match self.renew_core(&target) {
+            Ok(acct) => {
+                let name = acct.name.clone();
+                self.set_account(Some(acct));
+                Ok(name)
+            }
+            Err(e) => {
+                if e.code == "expired" || e.code == "no_game" {
+                    self.remove_saved(uuid);
+                    return Err(Error::new(format!(
+                        "{}'s sign-in is no longer valid, so the account was removed. Add it again to use it.",
+                        target.name
+                    )));
+                }
+                Err(e)
             }
         }
     }
@@ -325,7 +431,9 @@ impl App {
         res
     }
 
-    fn renew_with(&self, cur: &Account) -> Result<Account> {
+    /// Ask Microsoft for a fresh sign-in for `cur`. Changes nothing on this computer; the errors
+    /// coded "expired" and "no_game" mean the account can never sign in again.
+    fn renew_core(&self, cur: &Account) -> Result<Account> {
         let r = post_form(
             &format!("{}/token", LOGIN),
             &[
@@ -338,7 +446,6 @@ impl App {
         let mut tok: TokenReply = parse(&r.body);
         if !tok.error.is_empty() || r.status != 200 || tok.access_token.is_empty() {
             if tok.error == "invalid_grant" || tok.error == "interaction_required" {
-                self.set_account(None);
                 return Err(Error::coded("expired", "Your Microsoft sign-in expired. Please sign in again."));
             }
             let why = util::first_non_empty(&[&tok.error_description, &tok.error, &format!("HTTP {}", r.status)]);
@@ -347,13 +454,21 @@ impl App {
         if tok.refresh_token.is_empty() {
             tok.refresh_token = cur.refresh.clone();
         }
-        match complete_login(&tok.access_token, &tok.refresh_token) {
+        let mut acct = complete_login(&tok.access_token, &tok.refresh_token)?;
+        if acct.skin_url.is_empty() {
+            acct.skin_url = cur.skin_url.clone();
+        }
+        Ok(acct)
+    }
+
+    fn renew_with(&self, cur: &Account) -> Result<Account> {
+        match self.renew_core(cur) {
             Ok(acct) => {
                 self.set_account(Some(acct.clone()));
                 Ok(acct)
             }
             Err(e) => {
-                if e.code == "no_game" {
+                if e.code == "expired" || e.code == "no_game" {
                     self.set_account(None);
                 }
                 Err(e)
@@ -394,10 +509,16 @@ impl App {
         if let Some(acct) = &a.acct {
             out.name = acct.name.clone();
             out.uuid = acct.uuid.clone();
+            out.skin_url = acct.skin_url.clone();
             if !a.verified {
                 out.verify_error = a.verify_err.clone();
             }
         }
+        out.saved = a
+            .saved
+            .iter()
+            .map(|s| SavedAcct { name: s.name.clone(), uuid: s.uuid.clone(), skin_url: s.skin_url.clone() })
+            .collect();
         if let Some(f) = &a.flow {
             out.flow = Some(f.st.lock().unwrap().clone());
         }
@@ -564,5 +685,74 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acct(name: &str, uuid: &str) -> Account {
+        Account {
+            name: name.into(),
+            uuid: uuid.into(),
+            refresh: format!("refresh-{}", uuid),
+            mc_token: "t".into(),
+            mc_expires: unix_now() + 3600,
+            skin_url: String::new(),
+        }
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("blitz-auth-test-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn signing_in_to_a_second_account_keeps_the_first() {
+        let root = temp_root("keep");
+        let app = App::new(root.clone());
+        app.set_account(Some(acct("Alex", "a1")));
+        app.set_account(Some(acct("Steve", "s2")));
+        let st = app.auth_state();
+        assert_eq!(st.uuid, "s2");
+        assert_eq!(st.saved.len(), 1);
+        assert_eq!(st.saved[0].uuid, "a1");
+        // renewing the active account changes nothing about the list
+        app.set_account(Some(acct("Steve", "s2")));
+        assert_eq!(app.auth_state().saved.len(), 1);
+        // the list survives a restart
+        let again = read_saved(&root);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].name, "Alex");
+        assert_eq!(read_account(&root).unwrap().uuid, "s2");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn switching_back_swaps_the_two_and_remove_forgets() {
+        let root = temp_root("swap");
+        let app = App::new(root.clone());
+        app.set_account(Some(acct("Alex", "a1")));
+        app.set_account(Some(acct("Steve", "s2")));
+        // what switch_account does once Microsoft accepted the saved account
+        app.set_account(Some(acct("Alex", "a1")));
+        let st = app.auth_state();
+        assert_eq!(st.uuid, "a1");
+        assert_eq!(st.saved.len(), 1);
+        assert_eq!(st.saved[0].uuid, "s2");
+        app.remove_saved("s2");
+        assert!(app.auth_state().saved.is_empty());
+        assert!(read_saved(&root).is_empty());
+        assert!(!root.join("accounts.json").exists());
+        // signing out forgets only the active account
+        app.set_account(Some(acct("Steve", "s2")));
+        app.set_account(None);
+        let st = app.auth_state();
+        assert!(!st.signed_in);
+        assert_eq!(st.saved.len(), 1);
+        let _ = fs::remove_dir_all(&root);
     }
 }

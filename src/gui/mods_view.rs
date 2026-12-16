@@ -357,7 +357,7 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     let mut pick_jar = false;
     page_header(ui, "Mods", "Browse Modrinth and CurseForge and install straight into an instance.");
     ui.horizontal(|ui| {
-        ui.label(reg("Instance", 14.0).color(MUTED));
+        ui.label(reg("Instance", 14.0).color(MUTED()));
         let cur = mods
             .iter()
             .find(|i| i.inst.id == cx.st.mods.target)
@@ -407,7 +407,7 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     {
         let m = &mut cx.st.mods;
         ui.horizontal(|ui| {
-            ui.label(reg("Source", 14.0).color(MUTED));
+            ui.label(reg("Source", 14.0).color(MUTED()));
             let was = m.cf;
             ui.selectable_value(&mut m.cf, false, med("Modrinth", 14.0));
             ui.selectable_value(&mut m.cf, true, med("CurseForge", 14.0));
@@ -468,13 +468,13 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     let m = &cx.st.mods;
     let shown_total = m.total.min(MAX_RESULTS);
     let (count, col) = if m.total > 0 {
-        (format!("{} mods found", num_commas(m.total)), MUTED)
+        (format!("{} mods found", num_commas(m.total)), MUTED())
     } else if m.loading {
-        ("Searching…".to_string(), MUTED)
+        ("Searching…".to_string(), MUTED())
     } else if !m.err.is_empty() {
-        (m.err.clone(), DANGER)
+        (m.err.clone(), DANGER())
     } else {
-        ("No mods found".to_string(), MUTED)
+        ("No mods found".to_string(), MUTED())
     };
     ui.label(reg(count, 12.5).color(col));
 
@@ -515,17 +515,17 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
         ui.vertical_centered(|ui| hint(ui, "Loading…"));
     } else if !m.err.is_empty() && !m.hits.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.label(reg(m.err.clone(), 12.5).color(DANGER));
+            ui.label(reg(m.err.clone(), 12.5).color(DANGER()));
             if btn(ui, "Try again", Kind::Ghost, true, egui::vec2(120.0, 36.0)).clicked() {
                 retry = true;
             }
         });
     }
     ui.add_space(6.0);
-    egui::Frame::none().stroke(Stroke::new(1.0_f32, DIALOG_LINE)).rounding(14.0).inner_margin(Margin::same(28.0)).show(ui, |ui| {
+    egui::Frame::none().stroke(Stroke::new(1.0_f32, DIALOG_LINE())).rounding(14.0).inner_margin(Margin::same(28.0)).show(ui, |ui| {
         ui.set_width(w - 58.0);
         ui.vertical_centered(|ui| {
-            ui.label(reg("Downloaded a .jar somewhere else? Drop it here to add it to the selected instance", 14.0).color(MUTED));
+            ui.label(reg("Downloaded a .jar somewhere else? Drop it here to add it to the selected instance", 14.0).color(MUTED()));
         });
     });
     if m.loading || want_next || want_prev {
@@ -573,7 +573,7 @@ fn hit_row(
     egui::Frame::none()
         .fill(rgba(0x121127, 0.85))
         .rounding(16.0)
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .stroke(Stroke::new(1.0_f32, LINE()))
         .inner_margin(Margin::same(16.0))
         .show(ui, |ui| {
             ui.set_width(w - 34.0);
@@ -585,18 +585,18 @@ fn hit_row(
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
                         ui.label(bold(fit(ui, &hit.title, font_bold(15.0), body_w - 120.0), 15.0));
-                        ui.label(reg(format!("by {}", hit.author), 12.5).color(MUTED));
+                        ui.label(reg(format!("by {}", hit.author), 12.5).color(MUTED()));
                     });
-                    ui.label(reg(fit(ui, &hit.description, font_reg(13.0), body_w * 1.8), 13.0).color(MUTED));
+                    ui.label(reg(fit(ui, &hit.description, font_reg(13.0), body_w * 1.8), 13.0).color(MUTED()));
                     ui.horizontal(|ui| {
                         let stats = if hit.follows > 0 {
                             format!("{} downloads   {} follows", num_short(hit.downloads), num_short(hit.follows))
                         } else {
                             format!("{} downloads", num_short(hit.downloads))
                         };
-                        ui.label(reg(stats, 12.0).color(MUTED));
+                        ui.label(reg(stats, 12.0).color(MUTED()));
                         for c in hit.categories.iter().take(4) {
-                            tag(ui, c, rgba(0xffffff, 0.07), MUTED);
+                            tag(ui, c, overlay(0.07), MUTED());
                         }
                     });
                 });
@@ -621,7 +621,7 @@ fn hit_row(
                     }
                     if !hit.slug.is_empty() {
                         let site = if hit.source == "curseforge" { "View on CurseForge" } else { "View on Modrinth" };
-                        let r = ui.add(egui::Label::new(reg(site, 12.0).color(ACCENT)).sense(Sense::click()));
+                        let r = ui.add(egui::Label::new(reg(site, 12.0).color(ACCENT())).sense(Sense::click()));
                         if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             *to_open = Some(hit.url());
                         }
@@ -633,7 +633,7 @@ fn hit_row(
 
 fn draw_icon(ui: &mut Ui, icons: &ImageCache, url: &str, load: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(60.0, 60.0), Sense::hover());
-    ui.painter().rect_filled(rect, 14.0, PANEL2);
+    ui.painter().rect_filled(rect, 14.0, PANEL2());
     if !load {
         return;
     }
@@ -645,11 +645,11 @@ fn draw_icon(ui: &mut Ui, icons: &ImageCache, url: &str, load: bool) {
 fn draw_installed(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, w: f32) {
     let m = &cx.st.mods;
     if m.target.is_empty() {
-        ui.label(reg("Pick a modded instance above to see its mods.", 12.5).color(MUTED));
+        ui.label(reg("Pick a modded instance above to see its mods.", 12.5).color(MUTED()));
         return;
     }
     if m.installed.is_empty() {
-        ui.label(reg("No mods installed yet. Use Browse to add some, or “Add .jar file”.", 12.5).color(MUTED));
+        ui.label(reg("No mods installed yet. Use Browse to add some, or “Add .jar file”.", 12.5).color(MUTED()));
         return;
     }
     let target = m.target.clone();
@@ -659,7 +659,7 @@ fn draw_installed(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, w: f32) {
         egui::Frame::none()
             .fill(rgba(0x121127, 0.85))
             .rounding(16.0)
-            .stroke(Stroke::new(1.0_f32, LINE))
+            .stroke(Stroke::new(1.0_f32, LINE()))
             .inner_margin(Margin::same(16.0))
             .show(ui, |ui| {
                 ui.set_width(w - 34.0);
@@ -669,19 +669,19 @@ fn draw_installed(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, w: f32) {
                         ui.horizontal(|ui| {
                             ui.label(bold(e.title.clone(), 15.0));
                             if !e.version.is_empty() {
-                                ui.label(reg(e.version.clone(), 12.5).color(MUTED));
+                                ui.label(reg(e.version.clone(), 12.5).color(MUTED()));
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label(reg(e.file.clone(), 12.0).color(MUTED));
+                            ui.label(reg(e.file.clone(), 12.0).color(MUTED()));
                             if e.managed {
-                                tag(ui, if e.source == "curseforge" { "CurseForge" } else { "Modrinth" }, rgba(0xffffff, 0.07), TEXT);
+                                tag(ui, if e.source == "curseforge" { "CurseForge" } else { "Modrinth" }, overlay(0.07), TEXT());
                             }
                             if e.dependency {
-                                tag(ui, "dependency", rgba(0xffffff, 0.07), MUTED);
+                                tag(ui, "dependency", overlay(0.07), MUTED());
                             }
                             if !e.managed {
-                                tag(ui, "added from a site or file", rgba(0xffffff, 0.07), MUTED);
+                                tag(ui, "added from a site or file", overlay(0.07), MUTED());
                             }
                         });
                     });
