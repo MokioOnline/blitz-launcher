@@ -596,6 +596,7 @@ impl App {
                 }
             }
         }
+        self.mark_installed(inst);
         Ok(Plan {
             acct: None,
             vj,
@@ -607,6 +608,34 @@ impl App {
             log_cfg,
             java,
         })
+    }
+
+    /* ---------- installed marker ---------- */
+
+    /// What an installation is for: this operating system and processor, and the game and loader.
+    /// A different value (another computer, or the version was changed) means "install again".
+    fn install_stamp(inst: &Instance) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            inst.mc,
+            inst.loader,
+            inst.loader_version
+        )
+    }
+
+    /// Whether the game files of this instance were installed here. Rust-client instances are
+    /// built on first launch instead, so they are never held back.
+    pub fn is_installed(&self, inst: &Instance) -> bool {
+        if crate::rustclient::is_rust_client(&inst.loader) {
+            return true;
+        }
+        fs::read_to_string(self.inst_dir(&inst.id).join("installed.txt")).map(|s| s.trim() == Self::install_stamp(inst)).unwrap_or(false)
+    }
+
+    fn mark_installed(&self, inst: &Instance) {
+        let _ = fs::write(self.inst_dir(&inst.id).join("installed.txt"), Self::install_stamp(inst));
     }
 
     /* ---------- launching ---------- */
@@ -888,12 +917,12 @@ fn clock() -> String {
 }
 
 #[cfg(windows)]
-fn hide_window(cmd: &mut Command) {
+pub(crate) fn hide_window(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x08000000);
 }
 #[cfg(not(windows))]
-fn hide_window(_cmd: &mut Command) {}
+pub(crate) fn hide_window(_cmd: &mut Command) {}
 
 /// Replace every `${name}` with its value (unknown names become empty).
 pub fn subst(s: &str, vars: &HashMap<&str, String>) -> String {
@@ -1046,5 +1075,30 @@ mod forge_merge_tests {
         let j = expand_args(&a.jvm, &vars);
         assert_eq!(j[0], "-DignoreList=bootstraplauncher,1.20.1-forge-47.3.0.jar");
         assert_eq!(j[3], "/lib/a.jar:/lib/b.jar");
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn an_instance_is_installed_only_for_this_system_and_version() {
+        let root = std::env::temp_dir().join(format!("blitz-inst-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let mut inst = Instance { id: "t1".into(), mc: "1.21.1".into(), loader: "fabric".into(), loader_version: "0.16.0".into(), ..Default::default() };
+        fs::create_dir_all(app.inst_dir("t1")).unwrap();
+        assert!(!app.is_installed(&inst));
+        app.mark_installed(&inst);
+        assert!(app.is_installed(&inst));
+        inst.mc = "1.21.4".into();
+        assert!(!app.is_installed(&inst), "changing the version needs a new install");
+        inst.mc = "1.21.1".into();
+        fs::write(app.inst_dir("t1").join("installed.txt"), "windows|x86_64|1.21.1|fabric|0.16.0").unwrap();
+        if std::env::consts::OS != "windows" {
+            assert!(!app.is_installed(&inst), "an install made on another system does not count");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

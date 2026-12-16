@@ -33,6 +33,7 @@ const CARD_W: f32 = 300.0;
 
 enum CardAction {
     Play(String),
+    Install(String),
     Stop(String),
     Console(String),
     Mods(String),
@@ -146,9 +147,18 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
                     out = Some(CardAction::Stop(id.clone()));
                 }
             } else {
-                let label = if st.state == "installing" { "Installing…" } else { "Play" };
-                if btn(ui, label, Kind::Primary, st.state != "installing", egui::vec2(inner, 42.0)).clicked() {
-                    out = Some(CardAction::Play(id.clone()));
+                if !i.installed {
+                    // the game has to be installed for this computer's system before it can be played
+                    let label = if st.state == "installing" { "Installing…" } else { "Install" };
+                    if btn(ui, label, Kind::Primary, st.state != "installing", egui::vec2(inner, 42.0)).clicked() {
+                        out = Some(CardAction::Install(id.clone()));
+                    }
+                    ui.label(reg(format!("Install the game for {} to unlock Play.", os_label()), 12.0).color(MUTED()));
+                } else {
+                    let label = if st.state == "installing" { "Installing…" } else { "Play" };
+                    if btn(ui, label, Kind::Primary, st.state != "installing", egui::vec2(inner, 42.0)).clicked() {
+                        out = Some(CardAction::Play(id.clone()));
+                    }
                 }
             }
 
@@ -186,6 +196,15 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
     out
 }
 
+/// The name of this computer's system, for messages.
+fn os_label() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        _ => "Linux",
+    }
+}
+
 fn open_console(cx: &mut Cx, id: &str) {
     cx.st.console_id = id.to_string();
     cx.h.set_console(id);
@@ -201,6 +220,7 @@ fn apply(cx: &mut Cx, a: CardAction) {
             }
             h.act(move |app| app.start_job(&id, true));
         }
+        CardAction::Install(id) => h.act(move |app| app.start_job(&id, false)),
         CardAction::Stop(id) => h.act(move |app| {
             app.stop(&id);
             Ok(())

@@ -121,6 +121,8 @@ pub struct Status {
 pub struct InstView {
     pub inst: Instance,
     pub status: Status,
+    /// The game files are installed on this computer (Play is only offered then).
+    pub installed: bool,
 }
 
 /* ------------------------------------------------------------------ */
@@ -385,7 +387,8 @@ impl App {
             .into_iter()
             .map(|inst| {
                 let status = self.run_for(&inst.id).status();
-                InstView { inst, status }
+                let installed = self.is_installed(&inst);
+                InstView { inst, status, installed }
             })
             .collect()
     }

@@ -298,6 +298,20 @@ pub fn set_mode(p: &Path, mode: u32) {
 #[cfg(not(unix))]
 pub fn set_mode(_p: &Path, _mode: u32) {}
 
+/// Make a file runnable (owner may execute) without touching its other permissions.
+#[cfg(unix)]
+pub fn set_mode_exec(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(m) = fs::metadata(p) {
+        let mode = m.permissions().mode();
+        if mode & 0o100 == 0 {
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode | 0o755));
+        }
+    }
+}
+#[cfg(not(unix))]
+pub fn set_mode_exec(_p: &Path) {}
+
 pub fn write_private(p: &Path, data: &[u8]) -> io::Result<()> {
     fs::write(p, data)?;
     set_mode(p, 0o600);
