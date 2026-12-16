@@ -78,7 +78,7 @@ pub fn repo() -> Option<String> {
     parse_repo(&raw)
 }
 
-fn api_base() -> String {
+pub(crate) fn api_base() -> String {
     std::env::var("BLITZ_UPDATE_API").unwrap_or_else(|_| "https://api.github.com".to_string())
 }
 

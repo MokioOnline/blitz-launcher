@@ -1,47 +1,66 @@
-//! Blitz Client: the in-game Fabric mod (`blitz-client/` in the repository), set up and started
-//! from the launcher's client mode.
+//! Blitz Client: a bare launcher for your own Fabric mods.
 //!
-//! Pressing Play there makes (once) a normal Fabric instance called "Blitz Client", makes sure
-//! Fabric API and the client mod are in it, writes the person's client settings next to it, and
-//! starts it through the usual launch path. The mod reads `config/blitzclient.json`; switching a
-//! module in the in-game menu writes the same file, and `pull` brings those changes back here.
+//! Pressing Play makes (once) a plain Fabric instance called "Blitz Client", brings its mods
+//! folder in line with the **mods folder** (below), makes sure Fabric API is there, and starts the
+//! game. Nothing else is added: no built-in mod, no settings, no extra mods.
 //!
-//! Alongside the mod it installs a set of well-known optimization mods (see `OPT_MODS`), chosen to
-//! work together on this Minecraft version: VulkanMod or Sodium as the renderer (never both, they
-//! conflict), plus Lithium, FerriteCore, ModernFix, Entity Culling, More Culling and Krypton.
-//! Each is installed on a best-effort basis: one that has no build for this version is skipped and
-//! reported, and never stops the game from launching.
+//! The mods folder is called `client-mods` and it exists in two places, both of them used:
 //!
-//! The mod jar is a release asset of this repository (`blitz-client.jar` plus a `.sha256`), built
-//! by the release workflow. For development, a `blitz-client.jar` placed in the Blitz data folder
-//! is used instead.
+//! * **in the project's GitHub repository.** Upload, replace or delete `.jar` files there (from the
+//!   browser is fine). The launcher reads the folder through GitHub's contents API, so no release
+//!   and no new launcher build is needed.
+//! * **in the Blitz data folder on this computer** (the "Open mods folder" button). A jar here wins
+//!   over a jar with the same name on GitHub.
+//!
+//! The launcher keeps a note of which files it put into the game (`blitz-synced.json`). New files
+//! are added, files whose content changed are replaced, and files that disappeared from the folders
+//! are removed. Files it did not put there itself (Fabric API, hand-added jars) are never touched.
+//! This runs on every Play and, while the launcher is open and the game is not running, every few
+//! minutes, so a mod you change on GitHub reaches the game without anyone doing anything.
+//!
+//! An optional `minecraft-version.txt` in the folder (one line, e.g. `1.21.11`) sets the Minecraft
+//! version; without it `MC` below is used.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha1::{Digest, Sha1};
 
 use crate::app::{App, Instance, Run};
-use crate::mods::ModEntry;
 use crate::http;
-use crate::util::{Error, Result};
+use crate::util::{self, Error, Result};
 
 /// Name of the instance the launcher keeps for the client.
 pub const NAME: &str = "Blitz Client";
-/// The Minecraft version the bundled mod is built for.
-pub const MC: &str = "26.1.2";
-/// Fabric API on Modrinth; the mod needs it.
+/// The Minecraft version used when the mods folder does not say otherwise.
+pub const MC: &str = "1.21.11";
+/// Fabric API on Modrinth; almost every Fabric mod needs it.
 pub const FABRIC_API: &str = "P7dR8mSH";
-pub const JAR: &str = "blitz-client.jar";
+/// The folder's name, both in the repository and in the Blitz data folder.
+pub const MODS_FOLDER: &str = "client-mods";
+/// Optional file in the folder that names the Minecraft version.
+pub const VERSION_FILE: &str = "minecraft-version.txt";
 
-/// The mod jar compiled into this launcher by the release build (empty in development builds).
-static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/blitz-client.jar"));
+/// What the launcher put into the game's mods folder, so it knows what it may replace or remove.
+const MANIFEST: &str = "blitz-synced.json";
+/// Left over from the earlier client with a built-in mod and optimization mods; removed if found.
+const LEGACY_JAR: &str = "blitz-client.jar";
+const LEGACY_PROJECTS: [&str; 9] = [
+    "JYQhtZtO", "AANobbMI", "gvQqBUqZ", "uXXizFIs", "nmDcB62a", "NNAgCjsB", "51shyZVL", "fQEb0iXm", "VSNURh3q",
+];
+/// The biggest jar that is accepted.
+const MAX_JAR: u64 = 128 << 20;
+
+/// Dismisses the prompts a first start would otherwise wait on.
+const FIRST_RUN_OPTIONS: &str = "onboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\njoinedFirstServer:true\n";
 
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
+static LAST: Mutex<Option<SyncInfo>> = Mutex::new(None);
 
 /// True while a launch is being set up (so the Play button can wait).
 pub fn launching() -> bool {
@@ -52,491 +71,447 @@ pub fn is_client_instance(i: &Instance) -> bool {
     i.name == NAME && i.loader == "fabric"
 }
 
-/// Modules the in-game mod implements. The launcher offers more settings than the mod supports
-/// so far; the rest are marked as planned in the UI.
-pub const IN_GAME: [&str; 15] = [
-    "fps", "cps", "coords", "direction", "clock", "memory", "speed", "day", "armor", "potions", "combo", "reach",
-    "keystrokes", "sprint", "zoom",
-];
-
-pub fn in_game(id: &str) -> bool {
-    IN_GAME.contains(&id)
-}
-
-/* ------------------------------------------------------------------ */
-/* Optimization mods                                                   */
-/* ------------------------------------------------------------------ */
-
-/// Which renderer the client runs on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Renderer {
-    Vulkan,
-    Sodium,
-    Vanilla,
-}
-
-/// The renderer choices shown in settings (index 0 is "Automatic").
-pub const RENDERER_LABELS: [&str; 4] = ["Automatic", "Vulkan", "Sodium", "Vanilla"];
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum OptKind {
-    /// Installed only while this renderer is the one in use.
-    Renderer(Renderer),
-    /// On by default; the person can switch it off.
-    Core,
-    /// Off by default because it is still experimental.
-    Experimental,
-}
-
-pub struct OptMod {
-    pub key: &'static str,
-    /// Modrinth project id (checked against Modrinth's own pages).
-    pub project: &'static str,
-    pub name: &'static str,
-    pub desc: &'static str,
-    pub kind: OptKind,
-}
-
-/// The optimization mods Blitz Client can install. Project ids are Modrinth's.
-pub const OPT_MODS: [OptMod; 9] = [
-    OptMod {
-        key: "vulkanmod",
-        project: "JYQhtZtO",
-        name: "VulkanMod",
-        desc: "A Vulkan renderer: much faster chunk loading and lower CPU use. Needs a Vulkan 1.2 graphics card.",
-        kind: OptKind::Renderer(Renderer::Vulkan),
-    },
-    OptMod {
-        key: "sodium",
-        project: "AANobbMI",
-        name: "Sodium",
-        desc: "The standard fast renderer for any graphics card. Used instead of VulkanMod when there is no Vulkan.",
-        kind: OptKind::Renderer(Renderer::Sodium),
-    },
-    OptMod {
-        key: "lithium",
-        project: "gvQqBUqZ",
-        name: "Lithium",
-        desc: "Smoother game logic: physics, mob AI and block updates.",
-        kind: OptKind::Core,
-    },
-    OptMod {
-        key: "ferritecore",
-        project: "uXXizFIs",
-        name: "FerriteCore",
-        desc: "Uses noticeably less memory.",
-        kind: OptKind::Core,
-    },
-    OptMod {
-        key: "modernfix",
-        project: "nmDcB62a",
-        name: "ModernFix",
-        desc: "Faster startup, less memory and many small performance fixes.",
-        kind: OptKind::Core,
-    },
-    OptMod {
-        key: "entityculling",
-        project: "NNAgCjsB",
-        name: "Entity Culling",
-        desc: "Skips drawing mobs and blocks you cannot see.",
-        kind: OptKind::Core,
-    },
-    OptMod {
-        key: "moreculling",
-        project: "51shyZVL",
-        name: "More Culling",
-        desc: "Hides block faces that are never visible, for a higher frame rate.",
-        kind: OptKind::Core,
-    },
-    OptMod {
-        key: "krypton",
-        project: "fQEb0iXm",
-        name: "Krypton",
-        desc: "A faster network stack for multiplayer.",
-        kind: OptKind::Core,
-    },
-    OptMod {
-        key: "c2me",
-        project: "VSNURh3q",
-        name: "C2ME",
-        desc: "Generates and loads chunks on several CPU cores. Experimental: back up your worlds first.",
-        kind: OptKind::Experimental,
-    },
-];
-
-/// The person's optimization settings (part of the client settings file).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Optimize {
-    /// Install the optimization mods at all.
-    pub enabled: bool,
-    /// 0 = automatic (Vulkan when this computer has it, otherwise Sodium), 1 = Vulkan, 2 = Sodium, 3 = vanilla.
-    pub renderer: usize,
-    /// Per-mod switches that differ from the default (core mods on, experimental off).
-    pub mods: BTreeMap<String, bool>,
-}
-
-impl Default for Optimize {
-    fn default() -> Self {
-        Optimize { enabled: true, renderer: 0, mods: BTreeMap::new() }
-    }
-}
-
-/// What a mod ended up as after the last launch.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
-#[serde(default)]
-pub struct OptStatus {
-    pub key: String,
-    pub name: String,
-    /// "installed", "unavailable" (no usable build for this version) or "off".
-    pub state: String,
-    pub detail: String,
-}
-
-pub fn resolved_renderer(o: &Optimize, vulkan_ok: bool) -> Renderer {
-    match o.renderer {
-        1 => Renderer::Vulkan,
-        2 => Renderer::Sodium,
-        3 => Renderer::Vanilla,
-        _ => {
-            if vulkan_ok {
-                Renderer::Vulkan
-            } else {
-                Renderer::Sodium
-            }
-        }
-    }
-}
-
-/// Whether `m` should be installed with these settings.
-pub fn is_on(o: &Optimize, m: &OptMod, vulkan_ok: bool) -> bool {
-    if !o.enabled {
-        return false;
-    }
-    match m.kind {
-        OptKind::Renderer(r) => resolved_renderer(o, vulkan_ok) == r,
-        OptKind::Core => o.mods.get(m.key).copied().unwrap_or(true),
-        OptKind::Experimental => o.mods.get(m.key).copied().unwrap_or(false),
-    }
-}
-
-/// Does this computer have a Vulkan loader? (VulkanMod needs one; without it the game would not start.)
-/// macOS has none, so it always uses Sodium.
-pub fn vulkan_supported() -> bool {
-    let win = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    vulkan_supported_with(std::env::consts::OS, &win, &|p| Path::new(p).exists())
-}
-
-pub fn vulkan_supported_with(os: &str, windir: &str, exists: &dyn Fn(&str) -> bool) -> bool {
-    match os {
-        "windows" => exists(&format!("{}\\System32\\vulkan-1.dll", windir.trim_end_matches(['\\', '/']))),
-        "linux" => [
-            "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
-            "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
-            "/lib/x86_64-linux-gnu/libvulkan.so.1",
-            "/lib/aarch64-linux-gnu/libvulkan.so.1",
-            "/usr/lib64/libvulkan.so.1",
-            "/usr/lib/libvulkan.so.1",
-            "/lib64/libvulkan.so.1",
-        ]
-        .iter()
-        .any(|p| exists(p)),
-        _ => false,
-    }
-}
-
-/// The optimization settings inside a client settings document.
-pub fn optimize_from_settings(cfg_json: &str) -> Optimize {
-    serde_json::from_str::<serde_json::Value>(cfg_json)
-        .ok()
-        .and_then(|v| v.get("optimize").cloned())
-        .and_then(|v| serde_json::from_value::<Optimize>(v).ok())
-        .unwrap_or_default()
-}
-
-/// What preparing the instance's files found.
-pub struct ClientFiles {
-    /// Fabric API is installed, so the mods that need it can load.
-    pub fabric_api: bool,
-    /// Things that could not be set up. None of these stop the game from starting.
-    pub notes: Vec<OptStatus>,
-}
-
-/// Dismisses the prompts a first start would otherwise wait on.
-const FIRST_RUN_OPTIONS: &str = "onboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\njoinedFirstServer:true\n";
-
 /// `--play-client` makes Blitz start in client mode and press Play by itself once signed in.
 pub fn wants_auto_play<I: IntoIterator<Item = String>>(args: I) -> bool {
     args.into_iter().any(|a| a == "--play-client")
 }
 
-fn jar_urls() -> Option<(String, String)> {
-    let repo = crate::updater::repo()?;
-    let base = format!("https://github.com/{}/releases/latest/download", repo);
-    Some((format!("{}/{}", base, JAR), format!("{}/{}.sha256", base, JAR)))
+/// The mods folder on this computer.
+pub fn local_dir(root: &Path) -> PathBuf {
+    root.join(MODS_FOLDER)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+/// The mods folder's page on GitHub, if this build knows its repository.
+pub fn github_folder_url() -> Option<String> {
+    crate::updater::repo().map(|r| format!("https://github.com/{}/tree/HEAD/{}", r, MODS_FOLDER))
 }
 
-/// A jar must at least be a zip file.
+/* ------------------------------------------------------------------ */
+/* What the last check found (shown on the client page)                */
+/* ------------------------------------------------------------------ */
+
+#[derive(Clone, Debug)]
+pub struct SyncInfo {
+    pub at: Instant,
+    /// The mods that are in the folders right now.
+    pub names: Vec<String>,
+    pub note: String,
+    /// The note is a problem rather than good news.
+    pub warn: bool,
+}
+
+pub fn last_sync() -> Option<SyncInfo> {
+    LAST.lock().unwrap().clone()
+}
+
+fn record(names: Vec<String>, note: String, warn: bool) {
+    *LAST.lock().unwrap() = Some(SyncInfo { at: Instant::now(), names, note, warn });
+}
+
+/// What one synchronisation did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SyncReport {
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    pub removed: Vec<String>,
+    pub failed: Vec<String>,
+    /// Why GitHub could not be read (the mods that are already installed were kept).
+    pub offline: Option<String>,
+    /// Every mod that is meant to be in the game.
+    pub names: Vec<String>,
+}
+
+impl SyncReport {
+    pub fn note(&self) -> (String, bool) {
+        if let Some(f) = self.failed.first() {
+            return (format!("Could not update {}", f), true);
+        }
+        let mut parts = Vec::new();
+        if !self.added.is_empty() {
+            parts.push(format!("{} added", self.added.len()));
+        }
+        if !self.updated.is_empty() {
+            parts.push(format!("{} updated", self.updated.len()));
+        }
+        if !self.removed.is_empty() {
+            parts.push(format!("{} removed", self.removed.len()));
+        }
+        if self.offline.is_some() {
+            let head = "Could not reach GitHub, so the mods already installed were kept.";
+            return (if parts.is_empty() { head.to_string() } else { format!("{} ({})", head, parts.join(", ")) }, true);
+        }
+        if parts.is_empty() {
+            ("Up to date.".to_string(), false)
+        } else {
+            (format!("Updated: {}.", parts.join(", ")), false)
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The folders                                                         */
+/* ------------------------------------------------------------------ */
+
+/// One file in the GitHub folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remote {
+    pub name: String,
+    /// Git's id for the file's content; it changes whenever the file does.
+    pub sha: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    Local(PathBuf),
+    Remote(String),
+}
+
+/// A mod that should be in the game.
+#[derive(Clone, Debug, PartialEq)]
+struct Want {
+    name: String,
+    sha: String,
+    source: Source,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Synced {
+    sha: String,
+    remote: bool,
+}
+
+type SyncedMap = BTreeMap<String, Synced>;
+
+/// Git's id for a file's bytes (`git hash-object`). GitHub lists files with it, so comparing it
+/// tells whether a file changed without downloading it.
+fn git_sha(bytes: &[u8]) -> String {
+    let mut h = Sha1::new();
+    h.update(format!("blob {}\0", bytes.len()).as_bytes());
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+/// A jar is a zip file.
 fn looks_like_jar(b: &[u8]) -> bool {
-    b.len() > 1024 && b.starts_with(b"PK")
+    b.len() >= 64 && b.starts_with(b"PK")
 }
 
-/// GitHub's list of this repository's releases, newest first.
-fn releases_url() -> Option<String> {
+fn listing_url() -> Option<String> {
     let repo = crate::updater::repo()?;
-    Some(format!("https://api.github.com/repos/{}/releases?per_page=30", repo))
+    Some(format!("{}/repos/{}/contents/{}", crate::updater::api_base(), repo, MODS_FOLDER))
 }
 
-/// Find the newest release that has both the jar and its checksum, and download that. This covers a
-/// newer launcher-only release (no mod attached) sitting on top of an older one that has it.
-fn fetch_from_releases(api_url: &str) -> Result<Vec<u8>> {
-    let body = http::get_limited(api_url, 4 * 1024 * 1024)?;
-    let releases: serde_json::Value = serde_json::from_slice(&body).map_err(|_| Error::new("GitHub's release list could not be read."))?;
-    let list = releases.as_array().ok_or_else(|| Error::new("GitHub's release list could not be read."))?;
-    for r in list {
-        if r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false) {
+fn parse_listing(body: &[u8]) -> Result<Vec<Remote>> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Error::new("GitHub's file list could not be read."))?;
+    let arr = v.as_array().ok_or_else(|| Error::new("GitHub did not answer with a folder."))?;
+    let mut out = Vec::new();
+    for f in arr {
+        let s = |k: &str| f.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if s("type") != "file" {
             continue;
         }
-        let assets = r.get("assets").and_then(|a| a.as_array()).cloned().unwrap_or_default();
-        let find = |name: &str| {
-            assets
-                .iter()
-                .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))
-                .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
-                .map(|u| u.to_string())
-        };
-        if let (Some(jar), Some(sum)) = (find(JAR), find(&format!("{}.sha256", JAR))) {
-            return fetch_checked(&jar, &sum);
+        let r = Remote { name: s("name"), sha: s("sha"), url: s("download_url") };
+        if !r.name.is_empty() && !r.sha.is_empty() && !r.url.is_empty() {
+            out.push(r);
         }
     }
-    Err(Error::new("None of this project's releases include the Blitz Client mod yet."))
+    Ok(out)
 }
 
-/// Download a jar and its `.sha256`, and refuse it unless the two agree.
-fn fetch_checked(url: &str, sum_url: &str) -> Result<Vec<u8>> {
-    let sum_text = http::get_limited(sum_url, 4096)?;
-    let want = String::from_utf8_lossy(&sum_text)
-        .split_whitespace()
-        .next()
-        .map(|s| s.to_lowercase())
-        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
-        .ok_or_else(|| Error::new("The Blitz Client checksum file is not valid."))?;
-    let bytes = http::get_limited(url, 32 * 1024 * 1024)?;
-    if hex(&Sha256::digest(&bytes)) != want {
-        return Err(Error::new("The downloaded Blitz Client did not match its checksum, so it was not installed."));
+/// The files in the repository's mods folder. A folder that does not exist yet is simply empty.
+fn fetch_remote_from(url: &str) -> Result<Vec<Remote>> {
+    let r = http::get_any(url, &[("Accept", "application/vnd.github+json")])?;
+    match r.status {
+        200 => parse_listing(&r.body),
+        404 => Ok(Vec::new()),
+        403 | 429 => Err(Error::new("GitHub is limiting requests right now")),
+        s => Err(Error::new(format!("GitHub answered HTTP {}", s))),
     }
-    if !looks_like_jar(&bytes) {
-        return Err(Error::new("The downloaded Blitz Client is not a valid jar file."));
-    }
-    Ok(bytes)
 }
+
+fn fetch_remote() -> Result<Vec<Remote>> {
+    match listing_url() {
+        Some(u) => fetch_remote_from(&u),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The jars in the folder on this computer.
+fn read_local(dir: &Path) -> Vec<Want> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let path = e.path();
+        if !util::valid_mod_file(&name) || !path.is_file() {
+            continue;
+        }
+        if e.metadata().map(|m| m.len() > MAX_JAR).unwrap_or(true) {
+            continue;
+        }
+        if let Ok(b) = fs::read(&path) {
+            if looks_like_jar(&b) {
+                out.push(Want { name, sha: git_sha(&b), source: Source::Local(path) });
+            }
+        }
+    }
+    out
+}
+
+/// Both folders as one list. A jar on this computer wins over one on GitHub with the same name.
+fn merge(remote: &[Remote], local: Vec<Want>) -> Vec<Want> {
+    let mut by: BTreeMap<String, Want> = BTreeMap::new();
+    for r in remote {
+        if util::valid_mod_file(&r.name) {
+            by.insert(r.name.clone(), Want { name: r.name.clone(), sha: r.sha.clone(), source: Source::Remote(r.url.clone()) });
+        }
+    }
+    for l in local {
+        by.insert(l.name.clone(), l);
+    }
+    by.into_values().collect()
+}
+
+struct Plan {
+    write: Vec<Want>,
+    remove: Vec<String>,
+}
+
+/// What has to change: files that are new, changed or missing are written; files that this launcher
+/// installed earlier and that are no longer wanted are removed. When GitHub could not be read
+/// (`remote_ok` is false) the mods that came from it are left alone rather than assumed gone.
+fn plan(want: &[Want], have: &SyncedMap, remote_ok: bool, present: &dyn Fn(&str) -> bool) -> Plan {
+    let mut write = Vec::new();
+    for w in want {
+        let same = have.get(&w.name).map(|h| h.sha == w.sha).unwrap_or(false);
+        if !same || !present(&w.name) {
+            write.push(w.clone());
+        }
+    }
+    let remove = have
+        .iter()
+        .filter(|(n, h)| (remote_ok || !h.remote) && !want.iter().any(|w| &w.name == *n))
+        .map(|(n, _)| n.clone())
+        .collect();
+    Plan { write, remove }
+}
+
+fn fetch_bytes(w: &Want) -> Result<Vec<u8>> {
+    let b = match &w.source {
+        Source::Local(p) => fs::read(p)?,
+        Source::Remote(u) => http::get_limited(u, MAX_JAR)?,
+    };
+    if !looks_like_jar(&b) {
+        return Err(Error::new("is not a valid jar file"));
+    }
+    if git_sha(&b) != w.sha {
+        return Err(Error::new("did not match its checksum (it may have changed while it was being copied)"));
+    }
+    Ok(b)
+}
+
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let tmp = dir.join(format!("{}.part", name));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = fs::rename(&tmp, dir.join(name)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ */
+/* Minecraft version                                                   */
+/* ------------------------------------------------------------------ */
+
+/// The version named in a `minecraft-version.txt`: the first non-empty line, if it looks like one.
+pub fn parse_version(text: &str) -> Option<String> {
+    let line = text.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty())?;
+    let ok = line.len() <= 24 && line.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    ok.then(|| line.to_string())
+}
+
+fn local_version(root: &Path) -> Option<String> {
+    fs::read_to_string(local_dir(root).join(VERSION_FILE)).ok().and_then(|t| parse_version(&t))
+}
+
+fn remote_version(remote: &[Remote]) -> Option<String> {
+    let r = remote.iter().find(|r| r.name == VERSION_FILE)?;
+    let b = http::get_limited(&r.url, 4096).ok()?;
+    parse_version(&String::from_utf8_lossy(&b))
+}
+
+/// The version to play: this computer's file, then GitHub's, then what the instance already is
+/// (so being offline never moves it), then the built-in default.
+pub fn pick_mc(local: Option<String>, remote: Option<String>, existing: Option<&str>) -> String {
+    local.or(remote).or_else(|| existing.map(String::from)).unwrap_or_else(|| MC.to_string())
+}
+
+/* ------------------------------------------------------------------ */
+/* The instance                                                        */
+/* ------------------------------------------------------------------ */
 
 impl App {
     pub fn client_instance(&self) -> Option<Instance> {
         self.list_instances().into_iter().find(is_client_instance)
     }
 
-    /// The settings file the mod reads, and the copy of what the launcher last wrote there.
-    fn client_paths(&self, id: &str) -> (PathBuf, PathBuf) {
-        let dir = self.game_dir(id).join("config");
-        (dir.join("blitzclient.json"), dir.join(".blitzclient.sent.json"))
+    /// The mods folder on this computer, created if it is not there yet.
+    pub fn client_mods_dir(&self) -> PathBuf {
+        let d = local_dir(&self.root);
+        let _ = fs::create_dir_all(&d);
+        d
     }
 
-    /// The mod jar's bytes. In order: a development copy in the data folder, the jar built into this
-    /// launcher, and finally the checked download of the released jar.
-    fn client_jar(&self) -> Result<Vec<u8>> {
-        let dev = self.root.join(JAR);
-        if dev.is_file() {
-            let b = fs::read(&dev)?;
-            if looks_like_jar(&b) {
-                return Ok(b);
-            }
-            return Err(Error::new(format!("{} in the Blitz folder is not a valid jar file.", JAR)));
+    fn manifest_path(&self, id: &str) -> PathBuf {
+        self.inst_dir(id).join(MANIFEST)
+    }
+
+    fn load_synced(&self, id: &str) -> SyncedMap {
+        fs::read(self.manifest_path(id)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save_synced(&self, id: &str, m: &SyncedMap) {
+        if let Ok(b) = serde_json::to_vec_pretty(m) {
+            let _ = fs::write(self.manifest_path(id), b);
         }
-        if looks_like_jar(EMBEDDED) {
-            return Ok(EMBEDDED.to_vec());
-        }
-        let (url, sum_url) = jar_urls().ok_or_else(|| Error::new("This build of Blitz does not know where to download the client from."))?;
-        // the latest release first, then any older release that has it
-        let first = match fetch_checked(&url, &sum_url) {
-            Ok(b) => return Ok(b),
-            Err(e) => e,
+    }
+
+    /// Bring the instance's mods in line with the two folders. Never fatal: whatever cannot be
+    /// done is listed in the report and the game starts with what is there.
+    fn sync_mods(&self, id: &str, remote: &Result<Vec<Remote>>) -> SyncReport {
+        let dir = self.mods_dir(id);
+        let _ = fs::create_dir_all(&dir);
+        let empty: &[Remote] = &[];
+        let (listed, remote_ok, offline) = match remote {
+            Ok(l) => (l.as_slice(), true, None),
+            Err(e) => (empty, false, Some(e.to_string())),
         };
-        if let Some(api) = releases_url() {
-            if let Ok(b) = fetch_from_releases(&api) {
-                return Ok(b);
-            }
-        }
-        Err(Error::new(format!(
-            "Could not get Blitz Client ({}). It ships with each release of Blitz; put a built {} in the Blitz folder to use it now.",
-            first, JAR
-        )))
-    }
-
-    /// Where the last optimization report is kept.
-    fn report_path(&self, id: &str) -> PathBuf {
-        self.inst_dir(id).join("blitz-optimization.json")
-    }
-
-    /// What the last launch did with each optimization mod (empty before the first launch).
-    pub fn client_report(&self) -> Vec<OptStatus> {
-        let Some(inst) = self.client_instance() else { return Vec::new() };
-        fs::read(self.report_path(&inst.id)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-    }
-
-    /// Bring the instance's optimization mods in line with `opt`: install what should be there,
-    /// remove what should not (for example the other renderer). `install` fetches one project.
-    /// Nothing here is fatal: a mod that cannot be installed is reported and skipped.
-    fn ensure_optimization(&self, id: &str, opt: &Optimize, vulkan_ok: bool, run: &Run, pre: Vec<OptStatus>, install: &dyn Fn(&str) -> Result<()>) -> Vec<OptStatus> {
-        let present: Vec<ModEntry> = self.list_mods(id).unwrap_or_default();
-        let total = OPT_MODS.iter().filter(|m| is_on(opt, m, vulkan_ok)).count();
-        let mut out = pre;
-        let mut n = 0;
-        for m in OPT_MODS.iter() {
-            let have = present.iter().find(|e| e.project_id == m.project);
-            let mut st = OptStatus { key: m.key.into(), name: m.name.into(), ..Default::default() };
-            if !is_on(opt, m, vulkan_ok) {
-                if let Some(e) = have {
-                    let _ = self.remove_mod(id, &e.file);
-                }
-                st.state = "off".into();
-            } else if have.is_some() {
-                n += 1;
-                st.state = "installed".into();
-            } else {
-                n += 1;
-                run.set_phase(&format!("Installing {} ({}/{})", m.name, n, total), 0);
-                match install(m.project) {
-                    Ok(()) => st.state = "installed".into(),
+        let want = merge(listed, read_local(&local_dir(&self.root)));
+        let mut have = self.load_synced(id);
+        let todo = plan(&want, &have, remote_ok, &|n| dir.join(n).is_file());
+        let mut rep = SyncReport { offline, names: want.iter().map(|w| w.name.trim_end_matches(".jar").to_string()).collect(), ..Default::default() };
+        {
+            let _g = self.mod_lock.lock().unwrap();
+            for n in &todo.remove {
+                match fs::remove_file(dir.join(n)) {
+                    Ok(()) => rep.removed.push(n.clone()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => {
-                        run.log_line(&format!("[launcher] {} was not installed: {}", m.name, e));
-                        st.state = "unavailable".into();
-                        st.detail = e.to_string();
+                        rep.failed.push(format!("{}: {}", n, e));
+                        continue;
                     }
                 }
+                have.remove(n);
             }
-            out.push(st);
+            for w in &todo.write {
+                let existed = have.contains_key(&w.name) || dir.join(&w.name).is_file();
+                match fetch_bytes(w).and_then(|b| write_atomic(&dir, &w.name, &b)) {
+                    Ok(()) => {
+                        have.insert(w.name.clone(), Synced { sha: w.sha.clone(), remote: matches!(w.source, Source::Remote(_)) });
+                        if existed { rep.updated.push(w.name.clone()) } else { rep.added.push(w.name.clone()) }
+                    }
+                    Err(e) => rep.failed.push(format!("{}: {}", w.name, e)),
+                }
+            }
         }
-        if let Ok(b) = serde_json::to_vec_pretty(&out) {
-            let _ = fs::write(self.report_path(id), b);
-        }
-        out
+        self.save_synced(id, &have);
+        rep
     }
 
-    /// An instance made for an older Minecraft version is moved to the current one in place
-    /// (worlds and settings are kept; the mods that were built for the old version are removed and
-    /// installed again for the new one).
-    fn migrate_client_instance(&self, inst: Instance) -> Result<Instance> {
-        if inst.mc == MC {
+    /// The periodic check while the launcher is open: update the mods if that is safe right now,
+    /// and in any case remember what the folders hold, for the client page.
+    pub fn client_check(&self) {
+        if launching() {
+            return;
+        }
+        let remote = fetch_remote();
+        let inst = self.client_instance();
+        let idle = inst.as_ref().map(|i| self.run_for(&i.id).status().state == "idle").unwrap_or(false);
+        if let (Some(i), true) = (&inst, idle) {
+            let rep = self.sync_mods(&i.id, &remote);
+            let (note, warn) = rep.note();
+            record(rep.names, note, warn);
+            return;
+        }
+        let empty: &[Remote] = &[];
+        let listed: &[Remote] = remote.as_ref().map(|l| l.as_slice()).unwrap_or(empty);
+        let names: Vec<String> = merge(listed, read_local(&local_dir(&self.root))).iter().map(|w| w.name.trim_end_matches(".jar").to_string()).collect();
+        let (note, warn) = match (&inst, &remote) {
+            (_, Err(_)) => ("Could not reach GitHub.".to_string(), true),
+            (None, _) => ("These are installed the first time you press Play.".to_string(), false),
+            (Some(_), _) => ("The game is busy; changes are applied once it is closed.".to_string(), false),
+        };
+        record(names, note, warn);
+    }
+
+    /// Take out what the earlier client (with its own mod and optimization mods) left behind.
+    fn clean_legacy(&self, id: &str) {
+        let _ = fs::remove_file(self.mods_dir(id).join(LEGACY_JAR));
+        let _ = fs::remove_file(self.inst_dir(id).join("blitz-client.version"));
+        let _ = fs::remove_file(self.inst_dir(id).join("blitz-optimization.json"));
+        for e in self.list_mods(id).unwrap_or_default() {
+            if e.managed && LEGACY_PROJECTS.contains(&e.project_id.as_str()) {
+                let _ = self.remove_mod(id, &e.file);
+            }
+        }
+    }
+
+    /// An instance made for another Minecraft version is moved to `mc` in place (worlds and
+    /// settings are kept; the mods are removed and installed again for the new version).
+    fn migrate_client_instance(&self, inst: Instance, mc: &str) -> Result<Instance> {
+        if inst.mc == mc {
             return Ok(inst);
         }
         let m = self.manifest().map_err(|e| Error::new(format!("Could not reach Mojang's servers: {}", e)))?;
-        let kind = m.versions.iter().find(|e| e.id == MC).map(|e| e.kind.clone()).ok_or_else(|| Error::new("Unknown Minecraft version."))?;
-        let vers = self.loader_versions("fabric", MC)?;
+        let kind = m
+            .versions
+            .iter()
+            .find(|e| e.id == mc)
+            .map(|e| e.kind.clone())
+            .ok_or_else(|| Error::new(format!("Minecraft {} is not a version Mojang lists.", mc)))?;
+        let vers = self.loader_versions("fabric", mc)?;
         let v = vers
             .iter()
             .find(|v| v.recommended)
             .or_else(|| vers.iter().find(|v| v.stable))
             .or_else(|| vers.first())
-            .ok_or_else(|| Error::new(format!("Fabric does not have a loader for Minecraft {} yet.", MC)))?;
+            .ok_or_else(|| Error::new(format!("Fabric does not have a loader for Minecraft {} yet.", mc)))?;
+        let dir = self.mods_dir(&inst.id);
+        for n in self.load_synced(&inst.id).keys() {
+            let _ = fs::remove_file(dir.join(n));
+        }
+        let _ = fs::remove_file(self.manifest_path(&inst.id));
         for e in self.list_mods(&inst.id).unwrap_or_default() {
-            if e.project_id == FABRIC_API || OPT_MODS.iter().any(|m| m.project == e.project_id) {
+            if e.project_id == FABRIC_API || e.file.to_lowercase().starts_with("fabric-api") {
                 let _ = self.remove_mod(&inst.id, &e.file);
             }
         }
-        let _ = fs::remove_file(self.inst_dir(&inst.id).join("blitz-client.version"));
         let mut inst = inst;
-        inst.mc = MC.to_string();
+        inst.mc = mc.to_string();
         inst.mc_type = kind;
         inst.loader_version = v.id.clone();
         self.save_instance(&inst)?;
         Ok(inst)
     }
 
-    /// Fabric API, the client jar, the settings file and first-run game options, all in place for the
-    /// next launch. Only things that make launching impossible are errors: a missing mod jar or Fabric
-    /// API is reported in the returned notes and the game starts anyway, without waiting for anyone.
-    fn ensure_client_files(&self, id: &str, cfg_json: &str, run: &Run) -> Result<ClientFiles> {
-        self.ensure_client_files_with(id, cfg_json, run, &|p| self.install_mod(id, p).map(|_| ()))
-    }
-
-    fn ensure_client_files_with(&self, id: &str, cfg_json: &str, run: &Run, install: &dyn Fn(&str) -> Result<()>) -> Result<ClientFiles> {
-        let mut notes = Vec::new();
-        let mods = self.mods_dir(id);
-        fs::create_dir_all(&mods)?;
-        let dest = mods.join(JAR);
-        let marker = self.inst_dir(id).join("blitz-client.version");
-
-        // Fabric API: everything below needs it, and Fabric refuses to start a game whose mods
-        // are missing a dependency (it shows an error window and waits), so without it we ship none of them
-        let has_api = self
+    /// Fabric API, unless it is already there (from Modrinth or from the mods folder).
+    fn ensure_fabric_api(&self, id: &str, run: &Run) -> Result<()> {
+        let has = self
             .list_mods(id)
-            .map(|m| {
-                m.iter().any(|e| {
-                    e.project_id == FABRIC_API || e.file.to_lowercase().starts_with("fabric-api") || e.title.to_lowercase() == "fabric api"
-                })
-            })
+            .map(|m| m.iter().any(|e| e.project_id == FABRIC_API || e.file.to_lowercase().starts_with("fabric-api") || e.title.to_lowercase() == "fabric api"))
             .unwrap_or(false);
-        let mut fabric_api = has_api;
-        if !has_api {
-            run.set_phase("Installing Fabric API", 0);
-            match install(FABRIC_API) {
-                Ok(()) => fabric_api = true,
-                Err(e) => {
-                    run.log_line(&format!("[launcher] Fabric API could not be installed: {}", e));
-                    notes.push(OptStatus { key: "fabric-api".into(), name: "Fabric API".into(), state: "unavailable".into(), detail: e.to_string() });
-                }
-            }
+        if has {
+            return Ok(());
         }
-
-        if !fabric_api {
-            // start as plain Fabric: take out what would fail to load
-            let _ = fs::remove_file(&dest);
-            let _ = fs::remove_file(&marker);
-            notes.push(OptStatus {
-                key: "blitzclient".into(),
-                name: "Blitz Client".into(),
-                state: "unavailable".into(),
-                detail: "needs Fabric API".into(),
-            });
-        } else {
-            // the client jar: replaced when the launcher changes version, or when a development copy differs
-            let dev = self.root.join(JAR).is_file();
-            let current = fs::read_to_string(&marker).map(|s| s.trim() == crate::updater::VERSION).unwrap_or(false);
-            if dev || !dest.is_file() || !current {
-                run.set_phase("Getting Blitz Client", 0);
-                match self.client_jar() {
-                    Ok(bytes) => {
-                        let tmp = mods.join(format!("{}.part", JAR));
-                        fs::write(&tmp, &bytes)?;
-                        fs::rename(&tmp, &dest)?;
-                        fs::write(&marker, crate::updater::VERSION)?;
-                    }
-                    Err(e) => {
-                        run.log_line(&format!("[launcher] {}", e));
-                        // an older copy that is already installed still works; without any, start without the mod
-                        if !dest.is_file() {
-                            notes.push(OptStatus { key: "blitzclient".into(), name: "Blitz Client".into(), state: "unavailable".into(), detail: e.to_string() });
-                        }
-                    }
-                }
-            }
-        }
-
-        // the settings
-        let (cfg, sent) = self.client_paths(id);
-        if let Some(dir) = cfg.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        fs::write(&cfg, cfg_json)?;
-        fs::write(&sent, cfg_json)?;
-
-        self.seed_options(id);
-        Ok(ClientFiles { fabric_api, notes })
+        run.set_phase("Installing Fabric API", 0);
+        self.install_mod(id, FABRIC_API)
+            .map(|_| ())
+            .map_err(|e| Error::new(format!("Fabric API could not be installed ({}). Check your connection and press Play again.", e)))
     }
 
     /// Minecraft's first start shows screens that wait for a click (accessibility onboarding, the
@@ -570,7 +545,7 @@ impl App {
 
     /// Set everything up and start the game. Runs on a background thread (the GUI calls it through
     /// `Handle::act`); progress shows on the instance's status, and any error is returned.
-    pub fn launch_client(self: &std::sync::Arc<Self>, cfg_json: &str) -> Result<()> {
+    pub fn launch_client(self: &std::sync::Arc<Self>) -> Result<()> {
         if !self.signed_in() {
             return Err(crate::auth::sign_in_required());
         }
@@ -585,7 +560,16 @@ impl App {
         }
         let _reset = Reset;
 
-        let inst = match self.client_instance() {
+        // what the folders hold now (GitHub being unreachable is not fatal)
+        let remote = fetch_remote();
+        let existing = self.client_instance();
+        let mc = pick_mc(
+            local_version(&self.root),
+            remote.as_ref().ok().and_then(|l| remote_version(l)),
+            existing.as_ref().map(|i| i.mc.as_str()),
+        );
+
+        let inst = match existing {
             Some(i) => {
                 if self.run_for(&i.id).status().state != "idle" {
                     return Err(Error::new("Blitz Client is already starting or running."));
@@ -593,47 +577,52 @@ impl App {
                 i
             }
             None => {
-                let vers = self.loader_versions("fabric", MC)?;
+                let vers = self.loader_versions("fabric", &mc)?;
                 let v = vers
                     .iter()
                     .find(|v| v.recommended)
                     .or_else(|| vers.iter().find(|v| v.stable))
                     .or_else(|| vers.first())
-                    .ok_or_else(|| Error::new(format!("Fabric does not have a loader for Minecraft {} yet.", MC)))?;
-                self.create_instance(NAME, MC, "fabric", &v.id, 0)?
+                    .ok_or_else(|| Error::new(format!("Fabric does not have a loader for Minecraft {} yet.", mc)))?;
+                self.create_instance(NAME, &mc, "fabric", &v.id, 0)?
             }
         };
         let run = self.run_for(&inst.id);
         // creating the instance starts its download in the background; wait for that to finish
         self.wait_idle(&inst.id)?;
-        let inst = self.migrate_client_instance(inst)?;
+        let inst = self.migrate_client_instance(inst, &mc)?;
         {
             let mut r = run.inner.lock().unwrap();
             r.state = "installing".into();
-            r.phase = "Setting up Blitz Client".into();
+            r.phase = "Updating mods".into();
             r.err = String::new();
             r.done = 0;
             r.total = 0;
         }
-        run.log_line("[launcher] Setting up Blitz Client");
-        let files = match self.ensure_client_files(&inst.id, cfg_json, &run) {
-            Ok(f) => f,
-            Err(e) => {
-                run.fail(&e);
-                return Err(e);
+        run.log_line("[launcher] Updating mods");
+        self.clean_legacy(&inst.id);
+        let rep = self.sync_mods(&inst.id, &remote);
+        for (what, list) in [("added", &rep.added), ("updated", &rep.updated), ("removed", &rep.removed)] {
+            if !list.is_empty() {
+                run.log_line(&format!("[launcher] mods {}: {}", what, list.join(", ")));
             }
-        };
-        let mut opt = optimize_from_settings(cfg_json);
-        if !files.fabric_api {
-            // without Fabric API, mods that need it would stop the game from loading
-            opt.enabled = false;
         }
-        let id = inst.id.clone();
-        let res = self.ensure_optimization(&id, &opt, vulkan_supported(), &run, files.notes, &|p| self.install_mod(&id, p).map(|_| ()));
-        let missing = res.iter().filter(|r| r.state == "unavailable").count();
-        if missing > 0 {
-            run.log_line(&format!("[launcher] {} mod(s) could not be set up for Minecraft {}; starting the game without them", missing, MC));
+        for f in &rep.failed {
+            run.log_line(&format!("[launcher] could not update {}", f));
         }
+        if let Some(e) = &rep.offline {
+            run.log_line(&format!("[launcher] could not read the mods folder on GitHub ({}); using the mods already installed", e));
+        }
+        let (note, warn) = rep.note();
+        record(rep.names.clone(), note, warn);
+
+        // Fabric refuses to start (with an error window that waits for a click) when a mod's
+        // dependency is missing, so a failure here stops the launch with a clear message
+        if let Err(e) = self.ensure_fabric_api(&inst.id, &run) {
+            run.fail(&e);
+            return Err(e);
+        }
+        self.seed_options(&inst.id);
         {
             let mut r = run.inner.lock().unwrap();
             r.state = "idle".into();
@@ -641,47 +630,11 @@ impl App {
         }
         self.start_job(&inst.id, true)
     }
-
-    /// Changes made in the in-game menu since the launcher last wrote the settings, if any.
-    /// Returns the new settings text once; the next call returns None until something changes again.
-    pub fn client_pull(&self) -> Option<String> {
-        let inst = self.client_instance()?;
-        let (cfg, sent) = self.client_paths(&inst.id);
-        let now = fs::read_to_string(&cfg).ok()?;
-        let before = fs::read_to_string(&sent).ok()?;
-        if now == before {
-            return None;
-        }
-        let _ = fs::write(&sent, &now);
-        Some(now)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_in_game_module_exists_in_the_settings_table() {
-        for id in IN_GAME {
-            assert!(crate::gui::client_view_defs::def(id).is_some(), "{id}");
-        }
-    }
-
-    #[test]
-    fn jar_check() {
-        assert!(!looks_like_jar(b"PK"));
-        assert!(!looks_like_jar(&vec![0u8; 4096]));
-        let mut ok = b"PK".to_vec();
-        ok.extend(vec![0u8; 2000]);
-        assert!(looks_like_jar(&ok));
-    }
-
-    #[test]
-    fn hex_is_lowercase_padded() {
-        assert_eq!(hex(&[0, 15, 255]), "000fff");
-    }
-
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -692,10 +645,14 @@ mod tests {
         p
     }
 
-    fn fake_jar() -> Vec<u8> {
+    fn jar(seed: u8) -> Vec<u8> {
         let mut b = b"PK\x03\x04".to_vec();
-        b.extend((0..3000u32).map(|i| (i % 251) as u8));
+        b.extend((0..2000u32).map(|i| ((i as u8).wrapping_add(seed)) % 251));
         b
+    }
+
+    fn want_local(name: &str, bytes: &[u8]) -> Want {
+        Want { name: name.into(), sha: git_sha(bytes), source: Source::Local(PathBuf::from(name)) }
     }
 
     /// A tiny local web server: path -> body. Serves `n` requests then stops.
@@ -719,263 +676,172 @@ mod tests {
         format!("http://{}", addr)
     }
 
-    #[test]
-    fn download_accepts_a_matching_checksum() {
-        let jar = fake_jar();
-        let sum = format!("{}  blitz-client.jar\n", hex(&Sha256::digest(&jar)));
-        let base = serve(vec![("/j.jar", jar.clone()), ("/j.jar.sha256", sum.into_bytes())], 2);
-        let got = fetch_checked(&format!("{}/j.jar", base), &format!("{}/j.jar.sha256", base)).unwrap();
-        assert_eq!(got, jar);
+    fn app_with_client(root: &PathBuf) -> std::sync::Arc<App> {
+        let app = App::new(root.clone());
+        app.save_instance(&Instance { id: "blitz-client".into(), name: NAME.into(), mc: MC.into(), loader: "fabric".into(), ..Default::default() }).unwrap();
+        app
     }
 
     #[test]
-    fn download_refuses_a_wrong_checksum() {
-        let jar = fake_jar();
-        let base = serve(vec![("/j.jar", jar), ("/j.jar.sha256", format!("{}\n", "0".repeat(64)).into_bytes())], 2);
-        let err = fetch_checked(&format!("{}/j.jar", base), &format!("{}/j.jar.sha256", base)).unwrap_err().to_string();
-        assert!(err.contains("checksum"), "{err}");
+    fn git_sha_matches_git() {
+        // `printf 'hello\n' | git hash-object --stdin`
+        assert_eq!(git_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+        // the empty file
+        assert_eq!(git_sha(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
     }
 
     #[test]
-    fn download_refuses_a_missing_release() {
+    fn reads_github_folder_listings() {
+        let body = serde_json::json!([
+            {"name": "armor-hud.jar", "type": "file", "sha": "aa11", "download_url": "https://raw.githubusercontent.com/o/r/main/client-mods/armor-hud.jar"},
+            {"name": "sub", "type": "dir", "sha": "bb22", "download_url": null},
+            {"name": "README.md", "type": "file", "sha": "cc33", "download_url": "https://raw.githubusercontent.com/o/r/main/client-mods/README.md"}
+        ]);
+        let l = parse_listing(body.to_string().as_bytes()).unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0], Remote { name: "armor-hud.jar".into(), sha: "aa11".into(), url: "https://raw.githubusercontent.com/o/r/main/client-mods/armor-hud.jar".into() });
+        // a single file or an error object is not a folder
+        assert!(parse_listing(b"{\"message\":\"Not Found\"}").is_err());
+        assert!(parse_listing(b"garbage").is_err());
+    }
+
+    #[test]
+    fn a_missing_folder_is_empty_and_errors_are_errors() {
         let base = serve(vec![], 1);
-        assert!(fetch_checked(&format!("{}/j.jar", base), &format!("{}/j.jar.sha256", base)).is_err());
+        assert_eq!(fetch_remote_from(&format!("{}/contents/client-mods", base)).unwrap(), Vec::new());
+        assert!(fetch_remote_from("http://127.0.0.1:1/nothing").is_err());
     }
 
     #[test]
-    fn download_refuses_something_that_is_not_a_jar() {
-        let junk = vec![b'x'; 5000];
-        let sum = hex(&Sha256::digest(&junk));
-        let base = serve(vec![("/j.jar", junk), ("/j.jar.sha256", sum.into_bytes())], 2);
-        assert!(fetch_checked(&format!("{}/j.jar", base), &format!("{}/j.jar.sha256", base)).is_err());
+    fn local_jars_win_and_non_jars_are_ignored() {
+        let remote = vec![
+            Remote { name: "a.jar".into(), sha: "1".into(), url: "u1".into() },
+            Remote { name: "b.jar".into(), sha: "2".into(), url: "u2".into() },
+            Remote { name: "README.md".into(), sha: "3".into(), url: "u3".into() },
+            Remote { name: "../evil.jar".into(), sha: "4".into(), url: "u4".into() },
+        ];
+        let m = merge(&remote, vec![want_local("b.jar", &jar(1)), want_local("c.jar", &jar(2))]);
+        let names: Vec<_> = m.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["a.jar", "b.jar", "c.jar"]);
+        assert!(matches!(m[0].source, Source::Remote(_)));
+        assert!(matches!(m[1].source, Source::Local(_)), "this computer's copy wins");
     }
 
-    /// The whole "click Play" preparation, minus the network parts: the jar, the settings file and
-    /// the marker end up in the right places, and in-game changes are noticed exactly once.
     #[test]
-    fn preparing_the_instance_installs_everything_and_syncs_back() {
-        let root = temp_root("prep");
-        let app = App::new(root.clone());
-        let inst = Instance { id: "blitz-client".into(), name: NAME.into(), mc: MC.into(), loader: "fabric".into(), ..Default::default() };
-        app.save_instance(&inst).unwrap();
-        assert!(app.client_instance().is_some());
-        // Fabric API already present (the real flow downloads it from Modrinth)
-        fs::create_dir_all(app.mods_dir("blitz-client")).unwrap();
-        fs::write(app.mods_dir("blitz-client").join("fabric-api-0.145.1+26.1.jar"), b"PK").unwrap();
-        // a development jar stands in for the released one
-        fs::write(root.join(JAR), fake_jar()).unwrap();
+    fn plan_adds_replaces_removes_and_keeps_github_mods_when_offline() {
+        let (a, b2) = (jar(1), jar(2));
+        let want = vec![want_local("a.jar", &a), want_local("b.jar", &b2)];
+        let mut have = SyncedMap::new();
+        have.insert("a.jar".into(), Synced { sha: git_sha(&a), remote: true });
+        have.insert("b.jar".into(), Synced { sha: "old".into(), remote: true });
+        have.insert("gone.jar".into(), Synced { sha: "x".into(), remote: true });
+        have.insert("mine.jar".into(), Synced { sha: "y".into(), remote: false });
+        let there = |_: &str| true;
+        let p = plan(&want, &have, true, &there);
+        assert_eq!(p.write.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["b.jar"], "only the changed one");
+        assert_eq!(p.remove, ["gone.jar", "mine.jar"]);
+        // GitHub unreachable: what came from it stays
+        let p = plan(&want, &have, false, &there);
+        assert_eq!(p.remove, ["mine.jar"]);
+        // a deleted file comes back
+        let p = plan(&want, &have, true, &|n| n != "a.jar");
+        assert!(p.write.iter().any(|w| w.name == "a.jar"));
+    }
 
-        let run = Run::new();
-        app.ensure_client_files("blitz-client", "{\"modules\":{}}", &run).unwrap();
+    #[test]
+    fn version_file_rules() {
+        assert_eq!(parse_version("1.21.11\n").as_deref(), Some("1.21.11"));
+        assert_eq!(parse_version("\u{feff}\n  26.1.2  \nignored").as_deref(), Some("26.1.2"));
+        assert_eq!(parse_version("1.21; rm -rf /"), None);
+        assert_eq!(parse_version("   \n"), None);
+        assert_eq!(pick_mc(Some("1.20.1".into()), Some("1.21".into()), Some("1.19")), "1.20.1");
+        assert_eq!(pick_mc(None, Some("1.21".into()), Some("1.19")), "1.21");
+        assert_eq!(pick_mc(None, None, Some("1.19")), "1.19", "offline keeps the instance where it is");
+        assert_eq!(pick_mc(None, None, None), MC);
+    }
 
-        let jar = app.mods_dir("blitz-client").join(JAR);
-        assert_eq!(fs::read(&jar).unwrap(), fake_jar());
-        assert!(!app.mods_dir("blitz-client").join(format!("{}.part", JAR)).exists());
-        assert_eq!(fs::read_to_string(app.inst_dir("blitz-client").join("blitz-client.version")).unwrap(), crate::updater::VERSION);
-        let (cfg, _) = app.client_paths("blitz-client");
-        assert_eq!(fs::read_to_string(&cfg).unwrap(), "{\"modules\":{}}");
-        // the game folder and the jar appear in the instance's mod list
-        let titles: Vec<String> = app.list_mods("blitz-client").unwrap().into_iter().map(|m| m.title).collect();
-        assert!(titles.iter().any(|t| t == "blitz-client"), "{titles:?}");
+    /// The whole feature without the network: GitHub is a local server, the game folder is real.
+    #[test]
+    fn sync_installs_updates_and_removes_mods() {
+        let root = temp_root("sync");
+        let app = app_with_client(&root);
+        let (armor, armor2, potion, mine) = (jar(1), jar(2), jar(3), jar(4));
+        let base = serve(vec![("/armor.jar", armor.clone()), ("/potion.jar", potion.clone()), ("/armor2.jar", armor2.clone())], 3);
+        let listed = |files: Vec<(&str, &Vec<u8>, &str)>| -> Result<Vec<Remote>> {
+            Ok(files.into_iter().map(|(n, b, p)| Remote { name: n.into(), sha: git_sha(b), url: format!("{}{}", base, p) }).collect())
+        };
+        let mods = app.mods_dir("blitz-client");
+        // a file the launcher did not put there must survive everything
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join("fabric-api-1.jar"), jar(9)).unwrap();
+        // and one on this computer
+        fs::create_dir_all(local_dir(&root)).unwrap();
+        fs::write(local_dir(&root).join("mine.jar"), &mine).unwrap();
 
-        // nothing changed in game yet
-        assert!(app.client_pull().is_none());
-        // the mod's menu rewrites the file
-        fs::write(&cfg, "{\"modules\":{\"fps\":{\"enabled\":false}}}").unwrap();
-        assert_eq!(app.client_pull().as_deref(), Some("{\"modules\":{\"fps\":{\"enabled\":false}}}"));
-        assert!(app.client_pull().is_none(), "the same change must not be reported twice");
+        let rep = app.sync_mods("blitz-client", &listed(vec![("armor.jar", &armor, "/armor.jar"), ("potion.jar", &potion, "/potion.jar")]));
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+        assert_eq!(rep.added, ["armor.jar", "mine.jar", "potion.jar"]);
+        assert_eq!(fs::read(mods.join("armor.jar")).unwrap(), armor);
+        assert_eq!(fs::read(mods.join("mine.jar")).unwrap(), mine);
+        assert!(!mods.join("armor.jar.part").exists());
 
-        // pressing Play again keeps the jar and rewrites the settings
-        fs::remove_file(root.join(JAR)).unwrap();
-        app.ensure_client_files("blitz-client", "{\"modules\":{\"fps\":{\"enabled\":true}}}", &run).ok();
-        // (without a dev jar and without a released one this may fail to fetch, but only if the jar is missing)
-        assert!(jar.is_file());
+        // nothing changed: nothing happens (and nothing is downloaded: the server is out of requests for these)
+        let same = listed(vec![("armor.jar", &armor, "/armor.jar"), ("potion.jar", &potion, "/potion.jar")]);
+        let rep = app.sync_mods("blitz-client", &same);
+        assert!(rep.added.is_empty() && rep.updated.is_empty() && rep.removed.is_empty() && rep.failed.is_empty(), "{:?}", rep);
+        assert_eq!(rep.note(), ("Up to date.".to_string(), false));
+
+        // the armor mod is changed on GitHub and the potion mod deleted there
+        let rep = app.sync_mods("blitz-client", &listed(vec![("armor.jar", &armor2, "/armor2.jar")]));
+        assert_eq!(rep.updated, ["armor.jar"]);
+        assert_eq!(rep.removed, ["potion.jar"]);
+        assert_eq!(fs::read(mods.join("armor.jar")).unwrap(), armor2);
+        assert!(!mods.join("potion.jar").exists());
+        assert!(mods.join("fabric-api-1.jar").exists(), "foreign files are never touched");
+
+        // GitHub down: everything stays, and the report says so
+        let rep = app.sync_mods("blitz-client", &Err(Error::new("no network")));
+        assert!(rep.removed.is_empty());
+        assert!(mods.join("armor.jar").exists() && mods.join("mine.jar").exists());
+        assert!(rep.note().1);
+
+        // a jar removed from this computer's folder leaves the game too
+        fs::remove_file(local_dir(&root).join("mine.jar")).unwrap();
+        let rep = app.sync_mods("blitz-client", &Err(Error::new("no network")));
+        assert_eq!(rep.removed, ["mine.jar"]);
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn a_deleted_jar_is_restored_on_the_next_play() {
-        let root = temp_root("restore");
-        let app = App::new(root.clone());
-        let inst = Instance { id: "blitz-client".into(), name: NAME.into(), mc: MC.into(), loader: "fabric".into(), ..Default::default() };
-        app.save_instance(&inst).unwrap();
-        fs::create_dir_all(app.mods_dir("blitz-client")).unwrap();
-        fs::write(app.mods_dir("blitz-client").join("fabric-api-1.jar"), b"PK").unwrap();
-        fs::write(root.join(JAR), fake_jar()).unwrap();
-        let run = Run::new();
-        app.ensure_client_files("blitz-client", "{}", &run).unwrap();
-        fs::remove_file(app.mods_dir("blitz-client").join(JAR)).unwrap();
-        app.ensure_client_files("blitz-client", "{}", &run).unwrap();
-        assert!(app.mods_dir("blitz-client").join(JAR).is_file());
+    fn a_download_that_does_not_match_its_checksum_is_refused() {
+        let root = temp_root("badsum");
+        let app = app_with_client(&root);
+        let real = jar(1);
+        let base = serve(vec![("/x.jar", jar(7))], 1);
+        let remote = Ok(vec![Remote { name: "x.jar".into(), sha: git_sha(&real), url: format!("{}/x.jar", base) }]);
+        let rep = app.sync_mods("blitz-client", &remote);
+        assert_eq!(rep.failed.len(), 1, "{:?}", rep);
+        assert!(!app.mods_dir("blitz-client").join("x.jar").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn the_jar_built_into_the_launcher_is_valid_or_absent() {
-        assert!(EMBEDDED.is_empty() || looks_like_jar(EMBEDDED));
-        // when the build was given a jar (as the release build is), exactly that jar is inside
-        if let Some(path) = option_env!("BLITZ_CLIENT_JAR") {
-            assert_eq!(EMBEDDED, fs::read(path).unwrap().as_slice());
-        }
-    }
-
-    /* ---------- optimization mods ---------- */
-
-    fn opt(enabled: bool, renderer: usize) -> Optimize {
-        Optimize { enabled, renderer, mods: BTreeMap::new() }
-    }
-
-    #[test]
-    fn catalog_has_unique_keys_and_well_formed_modrinth_ids() {
-        let mut keys: Vec<_> = OPT_MODS.iter().map(|m| m.key).collect();
-        keys.sort();
-        keys.dedup();
-        assert_eq!(keys.len(), OPT_MODS.len());
-        let mut ids: Vec<_> = OPT_MODS.iter().map(|m| m.project).collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), OPT_MODS.len(), "two entries share a project id");
-        for m in OPT_MODS.iter() {
-            assert_eq!(m.project.len(), 8, "{}", m.key);
-            assert!(m.project.chars().all(|c| c.is_ascii_alphanumeric()), "{}", m.key);
-        }
-        assert_eq!(OPT_MODS.iter().filter(|m| matches!(m.kind, OptKind::Renderer(_))).count(), 2);
-    }
-
-    #[test]
-    fn vulkanmod_and_sodium_are_never_installed_together() {
-        for enabled in [true, false] {
-            for renderer in 0..=4 {
-                for vulkan in [true, false] {
-                    let o = opt(enabled, renderer);
-                    let on: Vec<_> = OPT_MODS.iter().filter(|m| matches!(m.kind, OptKind::Renderer(_)) && is_on(&o, m, vulkan)).map(|m| m.key).collect();
-                    assert!(on.len() <= 1, "{enabled} {renderer} {vulkan}: {on:?}");
-                    if enabled && renderer != 3 {
-                        assert_eq!(on.len(), 1, "a renderer must be chosen: {enabled} {renderer} {vulkan}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn automatic_renderer_follows_the_computer() {
-        assert_eq!(resolved_renderer(&opt(true, 0), true), Renderer::Vulkan);
-        assert_eq!(resolved_renderer(&opt(true, 0), false), Renderer::Sodium);
-        // an explicit choice always wins
-        assert_eq!(resolved_renderer(&opt(true, 2), true), Renderer::Sodium);
-        assert_eq!(resolved_renderer(&opt(true, 1), false), Renderer::Vulkan);
-        assert_eq!(resolved_renderer(&opt(true, 3), true), Renderer::Vanilla);
-    }
-
-    #[test]
-    fn defaults_are_core_on_experimental_off_and_overridable() {
-        let mut o = opt(true, 0);
-        let on = |o: &Optimize, key: &str| OPT_MODS.iter().find(|m| m.key == key).map(|m| is_on(o, m, true)).unwrap();
-        for k in ["lithium", "ferritecore", "modernfix", "entityculling", "moreculling", "krypton"] {
-            assert!(on(&o, k), "{k} should be on by default");
-        }
-        assert!(!on(&o, "c2me"), "the experimental chunk mod must be opt-in");
-        o.mods.insert("lithium".into(), false);
-        o.mods.insert("c2me".into(), true);
-        assert!(!on(&o, "lithium") && on(&o, "c2me"));
-        // the master switch beats everything
-        o.enabled = false;
-        assert!(OPT_MODS.iter().all(|m| !is_on(&o, m, true)));
-    }
-
-    #[test]
-    fn vulkan_is_detected_per_operating_system() {
-        let has = |want: &'static str| move |p: &str| p == want;
-        assert!(vulkan_supported_with("windows", "C:\\Windows", &has("C:\\Windows\\System32\\vulkan-1.dll")));
-        assert!(vulkan_supported_with("windows", "C:\\Windows\\", &has("C:\\Windows\\System32\\vulkan-1.dll")), "trailing slash");
-        assert!(!vulkan_supported_with("windows", "C:\\Windows", &|_| false));
-        assert!(vulkan_supported_with("linux", "", &has("/usr/lib/x86_64-linux-gnu/libvulkan.so.1")));
-        assert!(vulkan_supported_with("linux", "", &has("/usr/lib64/libvulkan.so.1")));
-        assert!(!vulkan_supported_with("linux", "", &|_| false));
-        // macOS has no Vulkan loader, so it always falls back to Sodium
-        assert!(!vulkan_supported_with("macos", "", &|_| true));
-    }
-
-    #[test]
-    fn settings_without_optimization_use_the_defaults() {
-        let o = optimize_from_settings("{\"modules\":{}}");
-        assert!(o.enabled && o.renderer == 0);
-        let o = optimize_from_settings("garbage");
-        assert!(o.enabled);
-        let o = optimize_from_settings("{\"optimize\":{\"enabled\":false,\"renderer\":2,\"mods\":{\"krypton\":false}}}");
-        assert!(!o.enabled && o.renderer == 2 && o.mods["krypton"] == false);
-    }
-
-    /// Installing and removing, without the network: a fake installer stands in for Modrinth.
-    #[test]
-    fn reconcile_installs_missing_removes_the_other_renderer_and_survives_failures() {
-        let root = temp_root("opt");
-        let app = App::new(root.clone());
-        let inst = Instance { id: "blitz-client".into(), name: NAME.into(), mc: MC.into(), loader: "fabric".into(), ..Default::default() };
-        app.save_instance(&inst).unwrap();
+    fn leftovers_of_the_old_client_are_removed() {
+        let root = temp_root("legacy");
+        let app = app_with_client(&root);
         let mods = app.mods_dir("blitz-client");
         fs::create_dir_all(&mods).unwrap();
-        // left over from an earlier launch: Sodium (the other renderer) and Lithium (already fine)
-        fs::write(mods.join("sodium-old.jar"), b"PK").unwrap();
-        fs::write(mods.join("lithium-old.jar"), b"PK").unwrap();
+        fs::write(mods.join(LEGACY_JAR), b"PK").unwrap();
+        fs::write(mods.join("lithium.jar"), b"PK").unwrap();
+        fs::write(mods.join("other.jar"), b"PK").unwrap();
         fs::write(
             app.inst_dir("blitz-client").join("mods.json"),
-            serde_json::json!({
-                "AANobbMI": {"projectId": "AANobbMI", "title": "Sodium", "file": "sodium-old.jar", "managed": true},
-                "gvQqBUqZ": {"projectId": "gvQqBUqZ", "title": "Lithium", "file": "lithium-old.jar", "managed": true}
-            })
-            .to_string(),
+            serde_json::json!({"gvQqBUqZ": {"projectId": "gvQqBUqZ", "title": "Lithium", "file": "lithium.jar", "managed": true}}).to_string(),
         )
         .unwrap();
-
-        let tried = std::sync::Mutex::new(Vec::<String>::new());
-        let install = |p: &str| -> Result<()> {
-            tried.lock().unwrap().push(p.to_string());
-            if p == "nmDcB62a" {
-                Err(Error::new("no version of this mod works with Minecraft 26.1.2 on fabric"))
-            } else {
-                Ok(())
-            }
-        };
-        let run = Run::new();
-        let res = app.ensure_optimization("blitz-client", &opt(true, 0), true, &run, Vec::new(), &install);
-
-        let tried = tried.lock().unwrap().clone();
-        assert!(tried.contains(&"JYQhtZtO".to_string()), "VulkanMod should be installed on a Vulkan computer");
-        assert!(!tried.contains(&"AANobbMI".to_string()), "Sodium must not be installed next to VulkanMod");
-        assert!(!tried.contains(&"gvQqBUqZ".to_string()), "Lithium is already there");
-        assert!(!tried.contains(&"VSNURh3q".to_string()), "experimental C2ME is off by default");
-        assert!(!mods.join("sodium-old.jar").exists(), "the other renderer must be removed");
-        assert!(mods.join("lithium-old.jar").exists(), "unchanged mods are left alone");
-
-        let get = |k: &str| res.iter().find(|r| r.key == k).unwrap().clone();
-        assert_eq!(get("vulkanmod").state, "installed");
-        assert_eq!(get("sodium").state, "off");
-        assert_eq!(get("lithium").state, "installed");
-        assert_eq!(get("c2me").state, "off");
-        let mf = get("modernfix");
-        assert_eq!(mf.state, "unavailable", "a mod without a build is skipped, not fatal");
-        assert!(mf.detail.contains("26.1.2"));
-        // the report is kept for the settings page
-        assert_eq!(app.client_report(), res);
-
-        // switching to Sodium removes VulkanMod's jar again (simulate that it was installed)
-        fs::write(mods.join("vulkanmod.jar"), b"PK").unwrap();
-        fs::write(
-            app.inst_dir("blitz-client").join("mods.json"),
-            serde_json::json!({
-                "JYQhtZtO": {"projectId": "JYQhtZtO", "title": "VulkanMod", "file": "vulkanmod.jar", "managed": true}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let res = app.ensure_optimization("blitz-client", &opt(true, 2), true, &run, Vec::new(), &|_| Ok(()));
-        assert!(!mods.join("vulkanmod.jar").exists());
-        assert_eq!(res.iter().find(|r| r.key == "sodium").unwrap().state, "installed");
-        // turning optimization off removes everything this launcher installed
-        let res = app.ensure_optimization("blitz-client", &opt(false, 0), true, &run, Vec::new(), &|_| Ok(()));
-        assert!(res.iter().all(|r| r.state == "off"));
+        app.clean_legacy("blitz-client");
+        assert!(!mods.join(LEGACY_JAR).exists() && !mods.join("lithium.jar").exists());
+        assert!(mods.join("other.jar").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -985,7 +851,7 @@ mod tests {
         let app = App::new(root.clone());
         let inst = Instance { id: "blitz-client".into(), name: NAME.into(), mc: MC.into(), loader: "fabric".into(), loader_version: "0.20.1".into(), ..Default::default() };
         app.save_instance(&inst).unwrap();
-        let same = app.migrate_client_instance(inst.clone()).unwrap();
+        let same = app.migrate_client_instance(inst.clone(), MC).unwrap();
         assert_eq!((same.mc.as_str(), same.loader_version.as_str()), (MC, "0.20.1"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -1012,88 +878,10 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /* ---------- launching without anyone's help ---------- */
-
-    fn client_instance_in(root: &PathBuf) -> std::sync::Arc<App> {
-        let app = App::new(root.clone());
-        app.save_instance(&Instance { id: "blitz-client".into(), name: NAME.into(), mc: MC.into(), loader: "fabric".into(), ..Default::default() }).unwrap();
-        app
-    }
-
-    fn with_fabric_api(app: &App) {
-        fs::create_dir_all(app.mods_dir("blitz-client")).unwrap();
-        fs::write(app.mods_dir("blitz-client").join("fabric-api-0.155.4+26.1.2.jar"), b"PK").unwrap();
-    }
-
-    /// The case from the bug report: no mod jar anywhere. The game must still start.
-    #[test]
-    fn a_missing_mod_jar_does_not_stop_the_launch() {
-        let root = temp_root("nojar");
-        let app = client_instance_in(&root);
-        with_fabric_api(&app);
-        let run = Run::new();
-        let files = app.ensure_client_files_with("blitz-client", "{\"x\":1}", &run, &|_| Ok(())).expect("must not be an error");
-        assert!(files.fabric_api);
-        let n = files.notes.iter().find(|n| n.key == "blitzclient").expect("the missing mod is reported");
-        assert_eq!(n.state, "unavailable");
-        assert!(!app.mods_dir("blitz-client").join(JAR).exists());
-        // everything else was still prepared
-        let (cfg, _) = app.client_paths("blitz-client");
-        assert_eq!(fs::read_to_string(cfg).unwrap(), "{\"x\":1}");
-        assert!(app.game_dir("blitz-client").join("options.txt").is_file());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// Fabric refuses to start (with an error window that waits for a click) when a mod's
-    /// dependency is missing, so without Fabric API nothing that needs it may be left installed.
-    #[test]
-    fn without_fabric_api_the_game_starts_as_plain_fabric() {
-        let root = temp_root("noapi");
-        let app = client_instance_in(&root);
-        fs::create_dir_all(app.mods_dir("blitz-client")).unwrap();
-        fs::write(root.join(JAR), fake_jar()).unwrap();
-        // a Blitz jar from an earlier launch, now without Fabric API
-        fs::write(app.mods_dir("blitz-client").join(JAR), fake_jar()).unwrap();
-        fs::write(app.inst_dir("blitz-client").join("blitz-client.version"), crate::updater::VERSION).unwrap();
-        let run = Run::new();
-        let files = app
-            .ensure_client_files_with("blitz-client", "{}", &run, &|_| Err(Error::new("Modrinth is unreachable")))
-            .expect("must not be an error");
-        assert!(!files.fabric_api);
-        assert!(!app.mods_dir("blitz-client").join(JAR).exists(), "the Blitz jar needs Fabric API, so it must go");
-        let keys: Vec<_> = files.notes.iter().map(|n| n.key.as_str()).collect();
-        assert!(keys.contains(&"fabric-api") && keys.contains(&"blitzclient"), "{keys:?}");
-        // and the launch step then turns the optimization mods off too
-        fs::write(app.mods_dir("blitz-client").join("lithium.jar"), b"PK").unwrap();
-        fs::write(
-            app.inst_dir("blitz-client").join("mods.json"),
-            serde_json::json!({"gvQqBUqZ": {"projectId": "gvQqBUqZ", "title": "Lithium", "file": "lithium.jar"}}).to_string(),
-        )
-        .unwrap();
-        let off = Optimize { enabled: false, ..Default::default() };
-        app.ensure_optimization("blitz-client", &off, true, &run, files.notes, &|_| Ok(()));
-        assert!(!app.mods_dir("blitz-client").join("lithium.jar").exists());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn an_older_installed_jar_is_kept_when_refreshing_it_fails() {
-        let root = temp_root("old");
-        let app = client_instance_in(&root);
-        with_fabric_api(&app);
-        fs::write(app.mods_dir("blitz-client").join(JAR), b"PK-old-but-working").unwrap();
-        fs::write(app.inst_dir("blitz-client").join("blitz-client.version"), "0.0.1").unwrap(); // from an older launcher
-        let run = Run::new();
-        let files = app.ensure_client_files_with("blitz-client", "{}", &run, &|_| Ok(())).unwrap();
-        assert_eq!(fs::read(app.mods_dir("blitz-client").join(JAR)).unwrap(), b"PK-old-but-working");
-        assert!(files.notes.iter().all(|n| n.key != "blitzclient"), "an installed copy means nothing is missing");
-        let _ = fs::remove_dir_all(&root);
-    }
-
     #[test]
     fn first_run_options_skip_the_prompts_and_never_overwrite_the_players_own() {
         let root = temp_root("opts");
-        let app = client_instance_in(&root);
+        let app = app_with_client(&root);
         let path = app.game_dir("blitz-client").join("options.txt");
         app.seed_options("blitz-client");
         let text = fs::read_to_string(&path).unwrap();
@@ -1104,61 +892,6 @@ mod tests {
         app.seed_options("blitz-client");
         assert_eq!(fs::read_to_string(&path).unwrap(), "fov:0.5\nonboardAccessibility:true\n");
         let _ = fs::remove_dir_all(&root);
-    }
-
-    /// Like `serve`, but the pages can refer to the server's own address.
-    fn serve_with(n: usize, routes: impl FnOnce(&str) -> Vec<(String, Vec<u8>)> + Send + 'static) -> String {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", l.local_addr().unwrap());
-        let b2 = base.clone();
-        std::thread::spawn(move || {
-            let routes = routes(&b2);
-            for _ in 0..n {
-                let Ok((mut s, _)) = l.accept() else { return };
-                let mut buf = [0u8; 2048];
-                let k = s.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..k]).to_string();
-                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let body = routes.iter().find(|(p, _)| *p == path).map(|(_, b)| b.clone());
-                let head = if body.is_some() { "200 OK" } else { "404 Not Found" };
-                let body = body.unwrap_or_default();
-                let _ = write!(s, "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", head, body.len());
-                let _ = s.write_all(&body);
-            }
-        });
-        base
-    }
-
-    /// The situation in the bug report, one level up: the newest release has no mod attached, an older one does.
-    #[test]
-    fn the_mod_is_found_in_an_older_release_when_the_latest_has_none() {
-        let jar = fake_jar();
-        let sum = format!("{}  blitz-client.jar\n", hex(&Sha256::digest(&jar)));
-        let (j2, s2) = (jar.clone(), sum.clone());
-        let base = serve_with(3, move |base| {
-            let rel = serde_json::json!([
-                {"tag_name": "v0.5.6.2", "draft": false, "assets": [{"name": "blitz-launcher-windows-x86_64.zip", "browser_download_url": format!("{base}/x.zip")}]},
-                {"tag_name": "v0.5.7-draft", "draft": true, "assets": [
-                    {"name": "blitz-client.jar", "browser_download_url": format!("{base}/draft.jar")},
-                    {"name": "blitz-client.jar.sha256", "browser_download_url": format!("{base}/draft.sha")}]},
-                {"tag_name": "v0.5.6", "draft": false, "assets": [
-                    {"name": "blitz-client.jar", "browser_download_url": format!("{base}/old.jar")},
-                    {"name": "blitz-client.jar.sha256", "browser_download_url": format!("{base}/old.sha")}]}
-            ]);
-            vec![("/releases".into(), rel.to_string().into_bytes()), ("/old.jar".into(), j2), ("/old.sha".into(), s2.into_bytes())]
-        });
-        assert_eq!(fetch_from_releases(&format!("{}/releases", base)).unwrap(), jar);
-    }
-
-    #[test]
-    fn no_release_with_the_mod_is_a_clear_error_not_a_crash() {
-        let base = serve_with(1, |base| {
-            let rel = serde_json::json!([{"tag_name": "v1", "draft": false, "assets": [{"name": "a.zip", "browser_download_url": format!("{base}/a.zip")}]}]);
-            vec![("/releases".into(), rel.to_string().into_bytes())]
-        });
-        let e = fetch_from_releases(&format!("{}/releases", base)).unwrap_err().to_string();
-        assert!(e.contains("None of this project's releases"), "{e}");
-        assert!(fetch_from_releases("http://127.0.0.1:1/none").is_err());
     }
 
     #[test]

@@ -1,4 +1,10 @@
 //! Mod browser (Modrinth and CurseForge) and the installed-mods list.
+//!
+//! The browser keeps memory low by showing a sliding window of the results: it loads the next page
+//! by itself as you scroll down and the previous one as you scroll back up, and lets go of the
+//! pages (and their icons) that are far out of sight. The rows that were let go are replaced by empty
+//! space of the same height, so the scroll bar and your position do not jump. Leaving the page frees
+//! everything.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,8 +23,30 @@ use crate::app::InstView;
 use crate::mods::{Hit, ModEntry, SearchParams, CATEGORIES, CF_SORTS, SORTS};
 use crate::util::{self, Result};
 
+/// How many results a search call returns (both Modrinth and CurseForge are asked for 20).
+const PAGE: usize = 20;
+/// The most results kept at once: three pages. Older ones are dropped as new ones arrive.
+const WINDOW: usize = 3 * PAGE;
+/// Neither site serves results beyond this many.
+const MAX_RESULTS: i64 = 9000;
+/// How far (in pixels) outside the visible area rows are still prepared and loaded.
+const LOOKAHEAD: f32 = 360.0;
+/// A guess for the height of one row until the real one has been measured.
+const ROW_GUESS: f32 = 100.0;
+
+/// Which part of the result list a search call is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Dir {
+    /// A new search: start from the top.
+    Reset,
+    /// The page after the ones held.
+    Next,
+    /// The page before the ones held.
+    Prev,
+}
+
 enum Msg {
-    Search(u64, Result<(Vec<Hit>, i64)>),
+    Search(u64, Dir, Result<(Vec<Hit>, i64)>),
     Installed(String, Result<Vec<ModEntry>>),
     Install(String, String, Result<Vec<ModEntry>>),
 }
@@ -38,7 +66,16 @@ pub struct ModsState {
     compat: bool,
     /// Browsing CurseForge instead of Modrinth.
     cf: bool,
+    /// The window of results that is held: results `base .. base + hits.len()` of the search.
     hits: Vec<Hit>,
+    /// How many results come before the window (always a multiple of `PAGE`).
+    base: usize,
+    /// Measured height of one result row, for the space left by rows that were let go.
+    pitch: Option<f32>,
+    /// Something was loaded since the page was last left.
+    active: bool,
+    /// Rows were dropped since the icons were last tidied.
+    trimmed: bool,
     total: i64,
     tok: u64,
     loading: bool,
@@ -54,6 +91,24 @@ pub struct ModsState {
 }
 
 impl ModsState {
+    /// Let go of everything that was loaded for browsing. Returns whether there was anything
+    /// (so the caller knows to free the icons too).
+    pub fn unload(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.active = false;
+        self.hits = Vec::new();
+        self.installed = Vec::new();
+        self.keys = HashSet::new();
+        self.base = 0;
+        self.total = 0;
+        self.loading = false;
+        self.tok += 1; // answers that are still on their way are ignored
+        while self.rx.try_recv().is_ok() {}
+        true
+    }
+
     pub fn new() -> ModsState {
         let (tx, rx) = channel();
         ModsState {
@@ -65,6 +120,10 @@ impl ModsState {
             compat: true,
             cf: false,
             hits: Vec::new(),
+            base: 0,
+            pitch: None,
+            active: false,
+            trimmed: false,
             total: 0,
             tok: 0,
             loading: false,
@@ -101,8 +160,9 @@ pub fn open_mods(cx: &mut Cx, id: Option<String>) {
     cx.st.view = View::Mods;
     cx.st.console_id.clear();
     cx.h.set_console("");
+    cx.st.mods.active = true;
     load_installed(cx.h, &mut cx.st.mods);
-    search(cx.h, &mut cx.st.mods, true);
+    search(cx.h, &mut cx.st.mods, Dir::Reset);
 }
 
 fn load_installed(h: &Handle, m: &mut ModsState) {
@@ -121,23 +181,29 @@ fn load_installed(h: &Handle, m: &mut ModsState) {
     });
 }
 
-fn search(h: &Handle, m: &mut ModsState, reset: bool) {
-    if reset {
-        m.hits.clear();
+fn search(h: &Handle, m: &mut ModsState, dir: Dir) {
+    if dir == Dir::Reset {
+        m.hits = Vec::new();
+        m.base = 0;
         m.total = 0;
+        m.trimmed = true;
     }
+    let offset = match dir {
+        Dir::Reset => 0,
+        Dir::Next => m.base + m.hits.len(),
+        Dir::Prev => m.base.saturating_sub(PAGE),
+    };
     m.tok += 1;
     let tok = m.tok;
     m.loading = true;
     m.err.clear();
     m.last_q = m.q.clone();
     let curseforge = m.cf;
-    let (q, index, category, compat, offset, target) = (
+    let (q, index, category, compat, target) = (
         m.q.trim().to_string(),
         (if curseforge { CF_SORTS[m.index].0 } else { SORTS[m.index].0 }).to_string(),
         if curseforge { String::new() } else { CATEGORIES[m.cat].0.to_string() },
         m.compat,
-        m.hits.len(),
         m.target.clone(),
     );
     let tx = m.tx.clone();
@@ -145,7 +211,7 @@ fn search(h: &Handle, m: &mut ModsState, reset: bool) {
         let instance = if target.is_empty() { None } else { h.app.load_instance(&target).ok() };
         let p = SearchParams { query: q, instance, compat, index, offset, category, curseforge };
         let res = h.app.search_mods(&p);
-        let _ = tx.send(Msg::Search(tok, res));
+        let _ = tx.send(Msg::Search(tok, dir, res));
         h.repaint();
     });
 }
@@ -205,15 +271,41 @@ fn poll(cx: &mut Cx) {
     let mut reload = false;
     while let Ok(msg) = m.rx.try_recv() {
         match msg {
-            Msg::Search(tok, res) => {
+            Msg::Search(tok, dir, res) => {
                 if tok != m.tok {
                     continue;
                 }
                 m.loading = false;
                 match res {
                     Ok((hits, total)) => {
-                        m.hits.extend(hits);
                         m.total = total;
+                        match dir {
+                            Dir::Reset => m.hits = hits,
+                            Dir::Next => {
+                                if hits.is_empty() {
+                                    // the site has no more: stop asking
+                                    m.total = (m.base + m.hits.len()) as i64;
+                                }
+                                m.hits.extend(hits);
+                                // let go of the oldest pages from the top
+                                while m.hits.len() > WINDOW {
+                                    m.hits.drain(..PAGE);
+                                    m.base += PAGE;
+                                    m.trimmed = true;
+                                }
+                            }
+                            Dir::Prev => {
+                                m.base = m.base.saturating_sub(PAGE);
+                                let _ = m.hits.splice(..0, hits);
+                                // let go of the newest page from the bottom (it may be a short one)
+                                while m.hits.len() > WINDOW {
+                                    let cut = (m.hits.len() - 1) % PAGE + 1;
+                                    let keep = m.hits.len() - cut;
+                                    m.hits.truncate(keep);
+                                    m.trimmed = true;
+                                }
+                            }
+                        }
                     }
                     Err(e) => m.err = e.to_string(),
                 }
@@ -249,7 +341,15 @@ fn poll(cx: &mut Cx) {
 }
 
 pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
+    cx.st.mods.active = true;
     poll(cx);
+    if cx.st.mods.trimmed {
+        // results were let go: let go of their icons too (the installed list's icons stay)
+        cx.st.mods.trimmed = false;
+        let m = &cx.st.mods;
+        let keep: HashSet<&str> = m.hits.iter().map(|x| x.icon.as_str()).chain(m.installed.iter().map(|e| e.icon_url.as_str())).collect();
+        icons.retain(&|k| keep.contains(k));
+    }
     let h = cx.h;
     let w = ui.available_width();
     let mods = modable(cx);
@@ -283,7 +383,7 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     if let Some(t) = new_target {
         cx.st.mods.target = t;
         load_installed(h, &mut cx.st.mods);
-        search(h, &mut cx.st.mods, true);
+        search(h, &mut cx.st.mods, Dir::Reset);
     }
     if pick_jar {
         let t = cx.st.mods.target.clone();
@@ -360,10 +460,13 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
         }
     }
     if do_search {
-        search(h, &mut cx.st.mods, true);
+        search(h, &mut cx.st.mods, Dir::Reset);
     }
 
+    // the part of the page that is on screen, plus some room: rows in it are prepared and loaded
+    let band = ui.clip_rect().expand2(egui::vec2(0.0, LOOKAHEAD));
     let m = &cx.st.mods;
+    let shown_total = m.total.min(MAX_RESULTS);
     let (count, col) = if m.total > 0 {
         (format!("{} mods found", num_commas(m.total)), MUTED)
     } else if m.loading {
@@ -377,16 +480,44 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
 
     let mut to_install: Option<Hit> = None;
     let mut to_open: Option<String> = None;
-    let mut more = false;
-    let hits = m.hits.clone();
-    let (target_set, keys, busy, loading, total) = (!m.target.is_empty(), m.keys.clone(), m.busy.clone(), m.loading, m.total);
-    for hit in hits.iter() {
-        hit_row(ui, icons, hit, w, target_set, keys.contains(&hit.id), busy.contains(&hit.id), &mut to_install, &mut to_open);
+    let mut retry = false;
+    let target_set = !m.target.is_empty();
+    let pitch = m.pitch.unwrap_or(ROW_GUESS);
+
+    // results that were let go from the top are replaced by space of the same height
+    let start_y = ui.cursor().top();
+    if m.base > 0 {
+        ui.add_space(m.base as f32 * pitch);
     }
-    if (hits.len() as i64) < total {
+    let top_y = ui.cursor().top();
+    for hit in m.hits.iter() {
+        let row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, pitch));
+        // icons are only fetched for rows that are (nearly) in view
+        let near = band.intersects(row);
+        hit_row(ui, icons, hit, w, near, target_set, m.keys.contains(&hit.id), m.busy.contains(&hit.id), &mut to_install, &mut to_open);
+    }
+    let end_y = ui.cursor().top();
+    let new_pitch = if m.pitch.is_none() && m.hits.len() >= 2 { Some((end_y - top_y) / m.hits.len() as f32) } else { None };
+
+    // what to load next: the next page when the end is near, the previous one when the top is
+    let held_end = (m.base + m.hits.len()) as i64;
+    let ready = !m.loading && m.err.is_empty();
+    let want_next = ready && held_end < shown_total && end_y < band.bottom();
+    let want_prev = ready && m.base > 0 && !m.hits.is_empty() && top_y > band.top();
+    // scrolled far above what is held (the scroll bar was dragged): go straight there
+    let jump_to = if ready && m.base > 0 && band.bottom() < top_y - PAGE as f32 * pitch {
+        let row = ((ui.clip_rect().top() - start_y) / pitch).max(0.0) as usize;
+        Some((row / PAGE * PAGE).min(m.base))
+    } else {
+        None
+    };
+    if m.loading && !m.hits.is_empty() {
+        ui.vertical_centered(|ui| hint(ui, "Loading…"));
+    } else if !m.err.is_empty() && !m.hits.is_empty() {
         ui.vertical_centered(|ui| {
-            if btn(ui, "Load more", Kind::Ghost, !loading, egui::vec2(140.0, 40.0)).clicked() {
-                more = true;
+            ui.label(reg(m.err.clone(), 12.5).color(DANGER));
+            if btn(ui, "Try again", Kind::Ghost, true, egui::vec2(120.0, 36.0)).clicked() {
+                retry = true;
             }
         });
     }
@@ -397,6 +528,13 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
             ui.label(reg("Downloaded a .jar somewhere else? Drop it here to add it to the selected instance", 14.0).color(MUTED));
         });
     });
+    if m.loading || want_next || want_prev {
+        // keep frames coming while a page is on its way
+        cx.ctx.request_repaint_after(Duration::from_millis(100));
+    }
+    if let Some(p) = new_pitch.filter(|p| (40.0..300.0).contains(p)) {
+        cx.st.mods.pitch = Some(p);
+    }
     if let Some(hit) = to_install {
         install(h, &mut cx.st.mods, &hit);
     }
@@ -405,8 +543,17 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
             h.toast(e.to_string(), true);
         }
     }
-    if more {
-        search(h, &mut cx.st.mods, false);
+    if retry {
+        cx.st.mods.err.clear();
+    } else if let Some(base) = jump_to {
+        let m = &mut cx.st.mods;
+        m.base = base;
+        m.hits = Vec::new();
+        m.trimmed = true;
+    } else if want_next {
+        search(h, &mut cx.st.mods, Dir::Next);
+    } else if want_prev {
+        search(h, &mut cx.st.mods, Dir::Prev);
     }
 }
 
@@ -416,6 +563,7 @@ fn hit_row(
     icons: &ImageCache,
     hit: &Hit,
     w: f32,
+    near: bool,
     target_set: bool,
     has: bool,
     busy: bool,
@@ -430,7 +578,7 @@ fn hit_row(
         .show(ui, |ui| {
             ui.set_width(w - 34.0);
             ui.horizontal_top(|ui| {
-                draw_icon(ui, icons, &hit.icon);
+                draw_icon(ui, icons, &hit.icon, near);
                 let body_w = w - 34.0 - 60.0 - 16.0 - 150.0 - 16.0;
                 ui.vertical(|ui| {
                     ui.set_width(body_w.max(120.0));
@@ -483,9 +631,12 @@ fn hit_row(
         });
 }
 
-fn draw_icon(ui: &mut Ui, icons: &ImageCache, url: &str) {
+fn draw_icon(ui: &mut Ui, icons: &ImageCache, url: &str, load: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(60.0, 60.0), Sense::hover());
     ui.painter().rect_filled(rect, 14.0, PANEL2);
+    if !load {
+        return;
+    }
     if let Some(t) = icons.get_tex(url) {
         egui::Image::new((t.id(), egui::vec2(60.0, 60.0))).rounding(14.0).paint_at(ui, rect);
     }
@@ -513,7 +664,7 @@ fn draw_installed(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, w: f32) {
             .show(ui, |ui| {
                 ui.set_width(w - 34.0);
                 ui.horizontal(|ui| {
-                    draw_icon(ui, icons, &e.icon_url);
+                    draw_icon(ui, icons, &e.icon_url, true);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(bold(e.title.clone(), 15.0));

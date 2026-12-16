@@ -10,9 +10,6 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Order, Sense, Stroke, Te
 pub mod account;
 pub mod client_view;
 pub mod dev_view;
-/// The client module table, for code outside the GUI (tests).
-#[cfg(test)]
-pub use client_view::data as client_view_defs;
 pub mod dialogs;
 pub mod images;
 pub mod library;
@@ -106,7 +103,7 @@ impl BlitzApp {
             view: View::Library,
             mode: Mode::Launcher,
             last_view: View::Library,
-            client: client_view::ClientState::load(&app.root),
+            client: client_view::ClientState::new(),
             dev: dev_view::DevState::new(),
             console_from: None,
             create: None,
@@ -163,9 +160,12 @@ impl eframe::App for BlitzApp {
         // `--play-client`: once signed in, start the game exactly as if Play had been pressed
         if self.auto_play && snap.auth.signed_in && snap.gone.is_none() {
             self.auto_play = false;
-            let json = serde_json::to_string_pretty(self.st.client.store.cfg()).unwrap_or_default();
             self.h.toast("Starting Blitz Client…", false);
-            self.h.act(move |app| app.launch_client(&json));
+            self.h.act(|app| app.launch_client());
+        }
+        // leaving the mod browser frees its results and icons (coming back searches afresh)
+        if self.st.view != View::Mods && self.st.mods.unload() {
+            self.icons.clear();
         }
         draw_toasts(ctx, &self.h);
     }
@@ -480,9 +480,8 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
         .show(ctx, |ui| {
             client_view::draw_brand(ui, cx);
             ui.add_space(14.0);
-            if cx.st.mode == Mode::Client {
-                client_view::draw_nav(ui, cx);
-            } else {
+            // client mode has no menu: just its one page
+            if cx.st.mode == Mode::Launcher {
                 if nav_item(ui, "library", "Library", matches!(cx.st.view, View::Library | View::Console)) {
                     cx.st.view = View::Library;
                     cx.st.console_id.clear();
@@ -498,6 +497,10 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
                     cx.h.set_console("");
                     cx.st.packs.reset_view(again);
                 }
+            } else if nav_item(ui, "client", "Play", matches!(cx.st.view, View::Client | View::Console)) {
+                cx.st.view = View::Client;
+                cx.st.console_id.clear();
+                cx.h.set_console("");
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 // account card
@@ -573,13 +576,14 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
             View::Packs => packs_view::draw_packs(ui, cx),
             // so does the developer page (it has a project list and a workspace)
             View::Dev => dev_view::draw_dev(ui, cx),
+            // the settings page has its own sidebar and scrolls its content itself
+            View::Settings => settings_view::draw_settings(ui, cx),
             view => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     // every page is a centred column; each view only says how wide it likes to be
                     centered(ui, page_width(view), |ui, _| match view {
                         View::Mods => mods_view::draw_mods(ui, cx, icons),
                         View::Account => account::draw_account(ui, cx),
-                        View::Settings => settings_view::draw_settings(ui, cx),
                         View::Client => client_view::draw_client(ui, cx),
                         _ => library::draw_library(ui, cx),
                     });
@@ -596,7 +600,7 @@ fn page_width(view: View) -> f32 {
         View::Mods | View::Packs => 1040.0,
         View::Account => 900.0,
         View::Settings => 700.0,
-        View::Client => 1120.0,
+        View::Client => 760.0,
         View::Dev => 1120.0,
     }
 }

@@ -70,6 +70,11 @@ pub fn request(
     finish(res, 4 << 20)
 }
 
+/// GET that returns the status and body whatever the status is (only transport problems are errors).
+pub fn get_any(url: &str, headers: &[(&str, &str)]) -> Result<Resp> {
+    request(download_agent(), "GET", url, headers, None)
+}
+
 /// GET that must answer 200.
 pub fn get_bytes(url: &str) -> Result<Vec<u8>> {
     let r = request(download_agent(), "GET", url, &[], None)?;

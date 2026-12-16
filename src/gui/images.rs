@@ -95,10 +95,24 @@ impl ImageCache {
                 Some(i) => Slot::Ready(Arc::new(i)),
                 None => Slot::Failed,
             };
-            slots.lock().unwrap().insert(key, slot);
+            // an image that was forgotten while it loaded is dropped, not kept
+            if let Some(s) = slots.lock().unwrap().get_mut(&key) {
+                *s = slot;
+            }
             ctx.request_repaint();
         });
         None
+    }
+
+    /// Forget every image that `keep` does not accept, freeing its pixels and its texture.
+    pub fn retain(&self, keep: &dyn Fn(&str) -> bool) {
+        self.slots.lock().unwrap().retain(|k, _| keep(k));
+        self.textures.borrow_mut().retain(|k, _| keep(k));
+    }
+
+    /// Forget every image.
+    pub fn clear(&self) {
+        self.retain(&|_| false);
     }
 
     pub fn failed(&self, key: &str) -> bool {
