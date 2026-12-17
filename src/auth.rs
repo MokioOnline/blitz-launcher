@@ -376,9 +376,9 @@ impl App {
             }
             Err(e) => {
                 if e.code == "expired" || e.code == "no_game" {
-                    self.remove_saved(uuid);
+                    // kept in the list: adding the same account again replaces it, nothing else needs signing in
                     return Err(Error::new(format!(
-                        "{}'s sign-in is no longer valid, so the account was removed. Add it again to use it.",
+                        "Microsoft needs you to sign in to {} again (it has been a long time). Press + Add account and sign in once; every other account stays as it is.",
                         target.name
                     )));
                 }

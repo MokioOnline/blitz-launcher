@@ -250,3 +250,24 @@ pub fn clip(s: &mut String, n: usize) {
         *s = s.chars().take(n).collect();
     }
 }
+
+/// An on/off switch with a label. Returns true when it was flipped this frame.
+pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> bool {
+    let mut flipped = false;
+    ui.horizontal(|ui| {
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(44.0, 24.0), Sense::click());
+        if resp.clicked() {
+            *on = !*on;
+            flipped = true;
+        }
+        let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+        let p = ui.painter();
+        p.rect_filled(r, 12.0, lerp(PANEL2(), VIOLET(), t));
+        p.rect_stroke(r, 12.0, Stroke::new(1.0_f32, if *on { primary_edge() } else { LINE() }));
+        let x = r.left() + 12.0 + (r.width() - 24.0) * t;
+        p.circle_filled(egui::pos2(x, r.center().y), 8.5, if *on { ON_PRIMARY() } else { MUTED() });
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.label(med(text, 14.5));
+    });
+    flipped
+}

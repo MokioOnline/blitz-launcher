@@ -289,11 +289,13 @@ pub struct Appearance {
     pub font: String,
     /// Themes the person made or imported.
     pub custom: Vec<Theme>,
+    /// The logo new instances start with: `block`, `blitz` or `custom` (the uploaded picture).
+    pub icon: String,
 }
 
 impl Default for Appearance {
     fn default() -> Appearance {
-        Appearance { theme: "blitz".into(), font: "default".into(), custom: Vec::new() }
+        Appearance { theme: "blitz".into(), font: "default".into(), custom: Vec::new(), icon: ICON_BLOCK.into() }
     }
 }
 
@@ -302,6 +304,9 @@ impl Appearance {
         let Ok(b) = fs::read(root.join("appearance.json")) else { return Appearance::default() };
         let mut a: Appearance = serde_json::from_slice(&b).unwrap_or_default();
         a.custom.truncate(200);
+        if ![ICON_BLOCK, ICON_BLITZ, ICON_CUSTOM].contains(&a.icon.as_str()) {
+            a.icon = ICON_BLOCK.into();
+        }
         for t in a.custom.iter_mut() {
             sanitize(t);
             if !t.id.starts_with("custom-") {
@@ -331,6 +336,34 @@ impl Appearance {
     pub fn custom_mut(&mut self, id: &str) -> Option<&mut Theme> {
         self.custom.iter_mut().find(|t| t.id == id)
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Instance logo                                                       */
+/* ------------------------------------------------------------------ */
+
+pub const ICON_BLOCK: &str = "block";
+pub const ICON_BLITZ: &str = "blitz";
+pub const ICON_CUSTOM: &str = "custom";
+
+/// Where the uploaded logo for new instances is kept.
+pub fn custom_icon_path(root: &Path) -> std::path::PathBuf {
+    root.join("default-icon.png")
+}
+
+/// Turn any picture into the logo file: cut to a centred square, 128x128, saved as PNG.
+pub fn save_custom_icon(root: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("That picture is too big. Pick one under 16 MB.".into());
+    }
+    let img = image::load_from_memory(bytes).map_err(|_| "Blitz could not read that file as a picture (use PNG, JPG, WebP or GIF).".to_string())?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err("That picture is empty.".into());
+    }
+    let s = w.min(h);
+    let square = img.crop_imm((w - s) / 2, (h - s) / 2, s, s).resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    square.save_with_format(custom_icon_path(root), image::ImageFormat::Png).map_err(|e| format!("Could not save the logo: {}", e))
 }
 
 /* ------------------------------------------------------------------ */
@@ -437,6 +470,20 @@ mod tests {
             assert!((0.0..360.0).contains(&s.angle));
             assert!(s.strength <= 6.0);
         }
+    }
+
+    #[test]
+    fn an_uploaded_logo_becomes_a_square_png() {
+        let root = std::env::temp_dir().join(format!("blitz-icon-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&root);
+        let wide = image::RgbaImage::from_pixel(300, 200, image::Rgba([200, 30, 30, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(wide).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        save_custom_icon(&root, &png).unwrap();
+        let back = image::open(custom_icon_path(&root)).unwrap();
+        assert_eq!((back.width(), back.height()), (128, 128));
+        assert!(save_custom_icon(&root, b"not a picture").is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

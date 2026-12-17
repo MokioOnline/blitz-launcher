@@ -121,7 +121,15 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
                 "installing" => (AMBER(), "Installing"),
                 _ => (MUTED(), "Ready"),
             };
-            let name = fit(ui, &i.inst.name, font_bold(18.0), inner);
+            let tex = cx.st.icons.for_instance(cx.ctx, &cx.h.app.inst_dir(&i.inst.id), &i.inst);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), Sense::hover());
+                ui.painter().rect_filled(ir, 12.0, FIELD_BG());
+                ui.painter().image(tex.id(), ir.shrink(4.0), uv_full(), egui::Color32::WHITE);
+                ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+            let name = fit(ui, &i.inst.name, font_bold(18.0), inner - 60.0);
             ui.label(bold(name, 18.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -131,6 +139,8 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
                 ui.add_space(6.0);
                 tag(ui, &loader_name(&i.inst.loader), overlay(0.07), TEXT());
                 tag(ui, &i.inst.mc, overlay(0.07), MUTED());
+            });
+                });
             });
 
             if st.state == "installing" {

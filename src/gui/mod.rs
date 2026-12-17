@@ -9,9 +9,11 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Order, Sense, Stroke, Te
 
 pub mod account;
 pub mod account_menu;
+pub mod appearance_view;
 pub mod client_view;
 pub mod customize_view;
 pub mod fonts;
+pub mod inst_icon;
 pub mod dev_view;
 pub mod dialogs;
 pub mod images;
@@ -79,6 +81,8 @@ pub struct UiState {
     pub packs: packs_view::PacksState,
     pub set: settings_view::SetState,
     pub menu: account_menu::MenuState,
+    pub look: appearance_view::Look,
+    pub icons: inst_icon::IconCache,
     pub gate_busy: Arc<AtomicBool>,
     pub console_id: String,
     pub logo: TextureHandle,
@@ -97,14 +101,21 @@ pub struct BlitzApp {
 
 impl BlitzApp {
     pub fn new(cc: &eframe::CreationContext<'_>, app: Arc<App>) -> BlitzApp {
+        BlitzApp::build(&cc.egui_ctx, app, true)
+    }
+
+    /// `live` starts the background refresh and the updater (off in tests).
+    fn build(ctx: &egui::Context, app: Arc<App>, live: bool) -> BlitzApp {
         let look = crate::appearance::Appearance::load(&app.root);
-        theme::apply_theme(&cc.egui_ctx, &look.active());
-        theme::apply_font(&cc.egui_ctx, &look.font);
-        let h = Handle::new(app.clone(), cc.egui_ctx.clone());
-        h.start_background();
-        crate::updater::start(app.clone(), cc.egui_ctx.clone());
+        theme::apply_theme(ctx, &look.active());
+        theme::apply_font(ctx, &look.font);
+        let h = Handle::new(app.clone(), ctx.clone());
+        if live {
+            h.start_background();
+            crate::updater::start(app.clone(), ctx.clone());
+        }
         let logo_img = decode_image(include_bytes!("../../assets/logo.png"), 0).expect("embedded logo");
-        let logo = cc.egui_ctx.load_texture("logo", color_image(&logo_img), egui::TextureOptions::LINEAR);
+        let logo = ctx.load_texture("logo", color_image(&logo_img), egui::TextureOptions::LINEAR);
         let st = UiState {
             view: View::Library,
             mode: Mode::Launcher,
@@ -120,6 +131,8 @@ impl BlitzApp {
             packs: packs_view::PacksState::new(),
             set: settings_view::SetState::new(),
             menu: account_menu::MenuState::new(),
+            look: appearance_view::Look::new(app.root.clone(), look),
+            icons: inst_icon::IconCache::new(ctx),
             gate_busy: Arc::new(AtomicBool::new(false)),
             console_id: String::new(),
             logo,
@@ -135,15 +148,21 @@ impl BlitzApp {
         BlitzApp {
             h,
             st,
-            img: ImageCache::new(app.clone(), cc.egui_ctx.clone(), 0),
-            icons: ImageCache::new(app, cc.egui_ctx.clone(), 96),
+            img: ImageCache::new(app.clone(), ctx.clone(), 0),
+            icons: ImageCache::new(app, ctx.clone(), 96),
             auto_play,
         }
     }
 }
 
 impl eframe::App for BlitzApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::from(BG()).to_array()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // a gradient background (if the theme has one) is painted behind every panel
+        theme::paint_backdrop(ctx);
         let snap = self.h.snapshot();
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
@@ -476,12 +495,14 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
     let ctx = cx.ctx;
     client_view::handle_shortcut(cx);
     let head = head_texture(cx);
+    let avail = ctx.available_rect();
+    theme::paint_side_backdrop(ctx, egui::Rect::from_min_size(avail.min, egui::vec2(232.0, avail.height())));
     egui::SidePanel::left("side")
         .exact_width(232.0)
         .resizable(false)
         .frame(
             egui::Frame::none()
-                .fill(SIDEBAR())
+                .fill(side_fill())
                 .stroke(Stroke::new(1.0_f32, LINE()))
                 .inner_margin(Margin::symmetric(14.0, 18.0)),
         )
@@ -575,7 +596,7 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
     account_menu::draw_topbar(cx);
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(BG()).inner_margin(if cx.st.view == View::Packs {
+        .frame(egui::Frame::none().fill(page_fill()).inner_margin(if cx.st.view == View::Packs {
             // the texture workspace wants room
             Margin { left: 24.0, right: 24.0, top: 20.0, bottom: 16.0 }
         } else {
@@ -647,4 +668,113 @@ fn draw_toasts(ctx: &egui::Context, h: &Handle) {
                     });
             }
         });
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    /// Draw a settings page headlessly for a few frames and return all the text that was painted.
+    fn draw_text(setup: impl Fn(&mut UiState)) -> Vec<String> {
+        let root = std::env::temp_dir().join(format!("blitz-page-test-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let ctx = egui::Context::default();
+        let mut b = BlitzApp::build(&ctx, app, false);
+        setup(&mut b.st);
+        let mut texts = Vec::new();
+        for frame in 0..4 {
+            let snap = b.h.snapshot();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 3200.0))),
+                time: Some(frame as f64 * 0.1),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                let mut cx = Cx { h: &b.h, snap: &snap, st: &mut b.st, img: &b.img, ctx };
+                egui::CentralPanel::default().show(ctx, |ui| settings_view::draw_settings(ui, &mut cx));
+            });
+            texts.clear();
+            for s in &out.shapes {
+                collect_text(&s.shape, &mut texts);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        texts
+    }
+
+    fn collect_text(s: &egui::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => v.iter().for_each(|x| collect_text(x, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_appearance_page_shows_its_themes_and_fonts() {
+        let texts = draw_text(|st| {
+            st.view = View::Settings;
+            st.set.section = settings_view::Section::Customize;
+            st.set.custom = customize_view::Page::Appearance;
+        });
+        let all = texts.join(" | ");
+        for want in ["Appearance", "Theme", "Create your own", "Midnight", "Logo for new instances", "Minecraft block", "Blitz logo", "Upload your own logo", "Font", "Minecraft"] {
+            assert!(all.contains(want), "missing {:?} in: {}", want, all);
+        }
+    }
+
+    #[test]
+    fn the_customize_front_page_shows_both_cards() {
+        let texts = draw_text(|st| {
+            st.view = View::Settings;
+            st.set.section = settings_view::Section::Customize;
+        });
+        let all = texts.join(" | ");
+        assert!(all.contains("Appearance") && all.contains("Layouts"), "{}", all);
+    }
+
+    fn find_text_pos(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option<egui::Pos2> {
+        fn walk(s: &egui::Shape, want: &str) -> Option<egui::Pos2> {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == want => Some(t.pos + t.galley.size() / 2.0),
+                egui::Shape::Vec(v) => v.iter().find_map(|x| walk(x, want)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|s| walk(&s.shape, want))
+    }
+
+    #[test]
+    fn clicking_the_appearance_card_opens_the_appearance_page() {
+        let root = std::env::temp_dir().join(format!("blitz-click-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let ctx = egui::Context::default();
+        let mut b = BlitzApp::build(&ctx, app, false);
+        b.st.view = View::Settings;
+        b.st.set.section = settings_view::Section::Customize;
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let mut frame_no = 0;
+        let mut run = |b: &mut BlitzApp, events: Vec<egui::Event>| {
+            frame_no += 1;
+            let snap = b.h.snapshot();
+            let input = egui::RawInput { screen_rect: Some(rect), time: Some(frame_no as f64 * 0.1), events, ..Default::default() };
+            ctx.run(input, |ctx| {
+                let mut cx = Cx { h: &b.h, snap: &snap, st: &mut b.st, img: &b.img, ctx };
+                egui::CentralPanel::default().show(ctx, |ui| settings_view::draw_settings(ui, &mut cx));
+            })
+        };
+        run(&mut b, vec![]);
+        let out = run(&mut b, vec![]);
+        // the card's title is painted in the bold 17pt font; the page title says "Customize"
+        let pos = find_text_pos(&out.shapes, "Appearance").expect("an Appearance card");
+        let btn = egui::PointerButton::Primary;
+        run(&mut b, vec![egui::Event::PointerMoved(pos)]);
+        run(&mut b, vec![egui::Event::PointerButton { pos, button: btn, pressed: true, modifiers: Default::default() }]);
+        run(&mut b, vec![egui::Event::PointerButton { pos, button: btn, pressed: false, modifiers: Default::default() }]);
+        let out = run(&mut b, vec![]);
+        assert!(find_text_pos(&out.shapes, "Create your own").is_some(), "the page did not open");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

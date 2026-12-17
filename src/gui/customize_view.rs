@@ -58,16 +58,26 @@ fn page_icon(p: &egui::Painter, page: Page, x: f32, y: f32, col: egui::Color32) 
 
 pub fn draw(ui: &mut Ui, cx: &mut Cx, pw: f32) {
     let page = cx.st.set.custom;
+    let editing = page == Page::Appearance && super::appearance_view::in_editor(cx);
     if page != Page::Home {
-        if btn_small(ui, "‹  Customize", Kind::Ghost, true, egui::vec2(120.0, 30.0)).clicked() {
-            cx.st.set.custom = Page::Home;
+        let label = if editing { "‹  Appearance" } else { "‹  Customize" };
+        if btn_small(ui, label, Kind::Ghost, true, egui::vec2(130.0, 30.0)).clicked() {
+            if editing {
+                super::appearance_view::close_editor(cx);
+            } else {
+                cx.st.set.custom = Page::Home;
+            }
         }
         ui.add_space(4.0);
     }
-    page_header(ui, page.title(), page.blurb());
+    if editing {
+        page_header(ui, "Edit theme", "Change any colour. The whole app updates as you go.");
+    } else {
+        page_header(ui, page.title(), page.blurb());
+    }
     match page {
         Page::Home => home(ui, cx, pw),
-        Page::Appearance => appearance(ui, pw),
+        Page::Appearance => super::appearance_view::draw(ui, cx, pw),
         Page::Layouts => layouts(ui, pw),
     }
 }
@@ -95,13 +105,6 @@ fn home(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         }
         ui.add_space(2.0);
     }
-}
-
-fn appearance(ui: &mut Ui, pw: f32) {
-    panel(ui, pw, false, |ui| {
-        panel_title(ui, "Appearance", false);
-        hint(ui, "Blitz uses its dark violet theme for now. Themes, colours and other looks will be added here.");
-    });
 }
 
 fn layouts(ui: &mut Ui, pw: f32) {

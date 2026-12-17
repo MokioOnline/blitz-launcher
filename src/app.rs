@@ -87,6 +87,9 @@ pub struct Instance {
     pub loader: String, // vanilla | fabric | quilt | forge | neoforge | stevenarella
     #[serde(rename = "loaderVersion")]
     pub loader_version: String,
+    /// The logo shown on the instance: `block`, `blitz` or `custom` (then `icon.png` is in its folder).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     /// Stevenarella only: server to join on launch.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub server: String,
@@ -554,7 +557,21 @@ impl App {
             created: now_ms(),
             ..Default::default()
         };
+        // new instances start with the logo chosen in Settings > Customize > Appearance
+        let mut inst = inst;
+        let look = crate::appearance::Appearance::load(&self.root);
+        inst.icon = crate::appearance::ICON_BLOCK.into();
+        if look.icon == crate::appearance::ICON_BLITZ {
+            inst.icon = crate::appearance::ICON_BLITZ.into();
+        }
         self.save_instance(&inst)?;
+        if look.icon == crate::appearance::ICON_CUSTOM {
+            let src = crate::appearance::custom_icon_path(&self.root);
+            if fs::copy(&src, self.inst_dir(&inst.id).join("icon.png")).is_ok() {
+                inst.icon = crate::appearance::ICON_CUSTOM.into();
+                self.save_instance(&inst)?;
+            }
+        }
         let _ = self.start_job(&inst.id, false); // download everything in the background
         Ok(inst)
     }

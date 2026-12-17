@@ -45,7 +45,7 @@ impl Section {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Section::Account => "Your Minecraft accounts, and removing Blitz.",
+            Section::Account => "Who you are signed in as, and removing Blitz.",
             Section::General => "Java, memory and the game window.",
             Section::Client => "The in-game Blitz Client.",
             Section::Launcher => "How Blitz itself behaves.",
@@ -299,6 +299,7 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
             if *sec == Section::Customize {
                 // clicking Customize always starts at its front page
                 cx.st.set.custom = super::customize_view::Page::Home;
+                super::appearance_view::close_editor(cx);
             }
         }
     }
@@ -393,15 +394,6 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         let s = &mut cx.st.set;
         match sec {
             Section::Account => {
-                panel(ui, pw, false, |ui| {
-                    panel_title(ui, "Multiple accounts", false);
-                    ui.checkbox(&mut s.multi_account, reg("Use more than one Minecraft account", 14.0));
-                    hint(
-                        ui,
-                        "Adds an account menu to the top right of the launcher and the client. It shows your player head and name, and switching to another account takes one click. Press Save to turn it on or off.",
-                    );
-                });
-                ui.add_space(8.0);
                 let name = cx
                     .snap
                     .profile
@@ -442,6 +434,24 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                 });
             }
             Section::General => {
+                panel(ui, pw, false, |ui| {
+                    panel_title(ui, "Easy account switching", false);
+                    let label = if s.multi_account { "On" } else { "Off" };
+                    if switch(ui, &mut s.multi_account, label) {
+                        // applies at once, no need to press Save
+                        let mut req = cx.snap.settings.clone();
+                        req.multi_account = s.multi_account;
+                        cx.h.spawn(move |h| {
+                            h.report(h.app.update_settings(req), "Saved");
+                            h.refresh();
+                        });
+                    }
+                    hint(
+                        ui,
+                        "Adds an account menu to the top right of the launcher and the client. It lists every account you have added, and one click switches to it. Press + Add account there to add another. Accounts you already added never have to sign in again.",
+                    );
+                });
+                ui.add_space(8.0);
                 panel(ui, pw, false, |ui| {
                     panel_title(ui, "Java", false);
                     hint(ui, "Leave empty and Blitz downloads the right Java for each Minecraft version automatically.");

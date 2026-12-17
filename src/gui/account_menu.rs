@@ -20,6 +20,8 @@ pub struct MenuState {
     /// The "Add account" sign-in window is open.
     adding: bool,
     saw_flow: bool,
+    /// Accounts that were already added when "Add account" was pressed.
+    known: Vec<String>,
     busy: Arc<AtomicBool>,
     heads: HashMap<String, TextureHandle>,
 }
@@ -31,6 +33,7 @@ impl MenuState {
             chip: Rect::NOTHING,
             adding: false,
             saw_flow: false,
+            known: Vec::new(),
             busy: Arc::new(AtomicBool::new(false)),
             heads: HashMap::new(),
         }
@@ -109,7 +112,7 @@ pub fn draw_topbar(cx: &mut Cx) {
     egui::TopBottomPanel::top("account-bar")
         .exact_height(44.0)
         .resizable(false)
-        .frame(egui::Frame::none().fill(BG()).inner_margin(Margin { left: 24.0, right: 28.0, top: 14.0, bottom: 0.0 }))
+        .frame(egui::Frame::none().fill(page_fill()).inner_margin(Margin { left: 24.0, right: 28.0, top: 14.0, bottom: 0.0 }))
         .show(cx.ctx, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| chip(ui, cx));
         });
@@ -245,20 +248,13 @@ fn dropdown(cx: &mut Cx) {
                 ui.painter().rect_filled(sep, 0.0, LINE());
                 ui.add_space(4.0);
                 // add another account
-                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::hover());
                 let row = ui.interact(r, Id::new("acct_add"), Sense::click());
+                let hot = row.hovered();
                 let p = ui.painter();
-                if row.hovered() {
-                    p.rect_filled(r, 12.0, overlay(0.06));
-                }
-                let box_ = Rect::from_min_size(egui::pos2(r.left() + 8.0, r.center().y - 15.0), egui::vec2(30.0, 30.0));
-                p.rect_filled(box_, 7.0, FIELD_BG());
-                p.rect_stroke(box_, 7.0, Stroke::new(1.0_f32, LINE()));
-                let st = Stroke::new(1.8_f32, ACCENT());
-                let c = box_.center();
-                p.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], st);
-                p.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 5.0)], st);
-                p.text(egui::pos2(box_.right() + 12.0, r.center().y), Align2::LEFT_CENTER, "Add account", font_med(14.5), TEXT());
+                p.rect_filled(r, 12.0, alpha(VIOLET(), if hot { 0.30 } else { 0.18 }));
+                p.rect_stroke(r, 12.0, Stroke::new(1.0_f32, if hot { primary_edge() } else { line_hot() }));
+                p.text(r.center(), Align2::CENTER_CENTER, "+ Add account", font_bold(14.5), ACCENT());
                 if row.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     act = Some(Act::Add);
                 }
@@ -303,6 +299,7 @@ fn dropdown(cx: &mut Cx) {
             cx.st.menu.open = false;
             cx.st.menu.adding = true;
             cx.st.menu.saw_flow = false;
+            cx.st.menu.known = std::iter::once(cx.snap.auth.uuid.clone()).chain(cx.snap.auth.saved.iter().map(|s| s.uuid.clone())).collect();
             if !cx.st.menu.busy.swap(true, Ordering::SeqCst) {
                 let flag = cx.st.menu.busy.clone();
                 h.spawn(move |h| {
@@ -344,7 +341,11 @@ pub fn draw_add_dialog(cx: &mut Cx) {
                 s.profile = None;
             }
             cx.h.load_profile();
-            cx.h.toast(format!("Signed in as {}", st.name), false);
+            if cx.st.menu.known.contains(&st.uuid) {
+                cx.h.toast(format!("{} was already added. Switched to it.", st.name), false);
+            } else {
+                cx.h.toast(format!("Added {}", st.name), false);
+            }
             return;
         }
         if !starting {

@@ -326,6 +326,7 @@ pub fn apply_font(ctx: &egui::Context, font_id: &str) {
         v.extend(fallback.iter().cloned());
         v
     };
+    fonts.families.insert(fonts::preview_family(fonts::DEFAULT_ID), with_fallback("poppins-bold".to_owned()));
     fonts.families.insert(FontFamily::Proportional, with_fallback(r));
     fonts.families.insert(fam_med(), with_fallback(m));
     fonts.families.insert(fam_bold(), with_fallback(b));
@@ -386,4 +387,38 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
     style.spacing.interact_size.y = 30.0;
     style.spacing.scroll.bar_width = 8.0;
     ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(c: u32, angle: f32) -> Source {
+        Source { color: Rgb::hex(c), angle, strength: 1.0 }
+    }
+
+    #[test]
+    fn each_colour_is_strongest_on_the_side_its_angle_points_to() {
+        let s = [src(0xff0000, 0.0), src(0x0000ff, 180.0)]; // red from the top, blue from the bottom
+        let top = gradient_color(&s, Color32::BLACK, 0.0, -1.0);
+        let bottom = gradient_color(&s, Color32::BLACK, 0.0, 1.0);
+        let mid = gradient_color(&s, Color32::BLACK, 0.0, 0.0);
+        assert!(top.r() > 250 && top.b() < 5, "{:?}", top);
+        assert!(bottom.b() > 250 && bottom.r() < 5, "{:?}", bottom);
+        assert!((mid.r() as i32 - mid.b() as i32).abs() <= 2 && mid.r() > 100, "{:?}", mid);
+        // 90 degrees comes from the right-hand side
+        let s = [src(0x00ff00, 90.0), src(0x000000, 270.0)];
+        assert!(gradient_color(&s, Color32::BLACK, 1.0, 0.0).g() > 250);
+        assert!(gradient_color(&s, Color32::BLACK, -1.0, 0.0).g() < 5);
+    }
+
+    #[test]
+    fn a_single_colour_fades_into_the_base_colour() {
+        let s = [src(0xffffff, 0.0)];
+        let base = Color32::from_rgb(10, 20, 30);
+        assert!(gradient_color(&s, base, 0.0, -1.0).r() > 250);
+        let low = gradient_color(&s, base, 0.0, 1.0);
+        assert!(low.r() < 12 && low.g() < 22, "{:?}", low);
+        assert_eq!(gradient_color(&[], base, 0.0, 0.0), base);
+    }
 }
