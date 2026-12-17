@@ -3,6 +3,7 @@
 
 mod app;
 mod appearance;
+mod share;
 mod auth;
 mod builddeps;
 mod forge;

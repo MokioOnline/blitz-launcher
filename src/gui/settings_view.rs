@@ -51,7 +51,7 @@ impl Section {
             Section::Launcher => "How Blitz itself behaves.",
             Section::Customize => "Make Blitz look the way you like.",
             Section::Developer => "Tools for mod and pack projects.",
-            Section::Data => "Where your game files live.",
+            Section::Data => "Where your game files live, updates, and removing Blitz.",
         }
     }
 }
@@ -380,6 +380,45 @@ fn save_settings(cx: &mut Cx) {
     });
 }
 
+/// Updating Blitz. Shown on the Account page and again on Data & storage.
+fn updates_panel(ui: &mut Ui, pw: f32, s: &mut SetState) {
+    panel(ui, pw, false, |ui| {
+        panel_title(ui, "Updates", false);
+        ui.checkbox(&mut s.auto_update, reg("Update Blitz automatically when a new version is released", 14.0));
+        ui.horizontal(|ui| {
+            if btn_small(ui, "Check for updates now", Kind::Ghost, true, egui::vec2(190.0, 30.0)).clicked() {
+                crate::updater::request_check();
+            }
+            hint(ui, &crate::updater::status_line());
+        });
+        hint(ui, &format!("This is Blitz {}. Press Save to keep the automatic updates choice.", crate::updater::VERSION));
+    });
+}
+
+/// Removing Blitz from this computer. Shown on the Account page and again on Data & storage.
+fn remove_panel(ui: &mut Ui, pw: f32, s: &mut SetState, wipe: &mut Option<&'static str>) {
+    panel(ui, pw, true, |ui| {
+        panel_title(ui, "Remove Blitz from this computer", true);
+        hint(
+            ui,
+            "Permanently deletes everything Blitz stored here: all instances, worlds, mods, settings, downloaded Java and game files. This cannot be undone. Back up any worlds you want to keep first (open an instance's Folder).",
+        );
+        ui.label(reg("Type DELETE to unlock", 14.0));
+        field(ui, &mut s.confirm, "", pw - 42.0);
+        let ok = s.confirm == "DELETE";
+        ui.horizontal(|ui| {
+            let bw = (pw - 42.0 - 10.0) / 2.0;
+            if btn(ui, "Erase all data", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
+                *wipe = Some("data");
+            }
+            if btn(ui, "Uninstall Blitz completely", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
+                *wipe = Some("uninstall");
+            }
+        });
+        hint(ui, "\"Erase all data\" keeps the program. \"Uninstall\" also deletes the Blitz program file itself.");
+    });
+}
+
 fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
     let sec = cx.st.set.section;
     if sec == Section::Customize {
@@ -411,27 +450,10 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                     }
                 });
                 ui.add_space(8.0);
-                // always the last thing on this page
-                panel(ui, pw, true, |ui| {
-                    panel_title(ui, "Remove Blitz from this computer", true);
-                    hint(
-                        ui,
-                        "Permanently deletes everything Blitz stored here: all instances, worlds, mods, settings, downloaded Java and game files. This cannot be undone. Back up any worlds you want to keep first (open an instance's Folder).",
-                    );
-                    ui.label(reg("Type DELETE to unlock", 14.0));
-                    field(ui, &mut s.confirm, "", pw - 42.0);
-                    let ok = s.confirm == "DELETE";
-                    ui.horizontal(|ui| {
-                        let bw = (pw - 42.0 - 10.0) / 2.0;
-                        if btn(ui, "Erase all data", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
-                            wipe = Some("data");
-                        }
-                        if btn(ui, "Uninstall Blitz completely", Kind::Danger, ok, egui::vec2(bw, 42.0)).clicked() {
-                            wipe = Some("uninstall");
-                        }
-                    });
-                    hint(ui, "\"Erase all data\" keeps the program. \"Uninstall\" also deletes the Blitz program file itself.");
-                });
+                // updates, then removing Blitz: always the last two things on this page
+                updates_panel(ui, pw, s);
+                ui.add_space(8.0);
+                remove_panel(ui, pw, s, &mut wipe);
             }
             Section::General => {
                 panel(ui, pw, false, |ui| {
@@ -498,19 +520,11 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                 panel(ui, pw, false, |ui| {
                     panel_title(ui, "Launcher", false);
                     ui.checkbox(&mut s.console, reg("Open the game log when I press Play", 14.0));
-                    ui.checkbox(&mut s.auto_update, reg("Update Blitz automatically when a new version is released", 14.0));
                     ui.checkbox(&mut s.auto_play_client, reg("Start the Blitz Client as soon as Blitz opens", 14.0));
                     hint(
                         ui,
                         "Blitz opens in client mode, uses your saved sign-in, downloads the right Java and Minecraft files for this computer (Windows or Linux) if they are missing, and starts the game. You only sign in with Microsoft once, the first time. Press Save to apply.",
                     );
-                    ui.horizontal(|ui| {
-                        if btn_small(ui, "Check for updates now", Kind::Ghost, true, egui::vec2(190.0, 30.0)).clicked() {
-                            crate::updater::request_check();
-                        }
-                        hint(ui, &crate::updater::status_line());
-                    });
-                    hint(ui, &format!("This is Blitz {}.", crate::updater::VERSION));
                 });
             }
             Section::Customize => {}
@@ -533,6 +547,10 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                         hint(ui, &format!("Game data is stored in {}", cx.snap.data_dir));
                     }
                 });
+                ui.add_space(8.0);
+                updates_panel(ui, pw, s);
+                ui.add_space(8.0);
+                remove_panel(ui, pw, s, &mut wipe);
             }
         }
     }

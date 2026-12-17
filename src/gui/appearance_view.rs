@@ -238,25 +238,60 @@ fn main_view(ui: &mut Ui, cx: &mut Cx, pw: f32) {
     panel(ui, pw, false, |ui| {
         panel_title(ui, "Font", false);
         hint(ui, "The typeface used everywhere in Blitz. Each name is shown in its own font.");
-        egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
-            let w = ui.available_width();
-            ui.spacing_mut().item_spacing.y = 2.0;
-            if font_row(ui, w, "Default", "Poppins", fonts::preview_family(fonts::DEFAULT_ID), font == fonts::DEFAULT_ID || fonts::find(&font).is_none()) {
-                act = Some(Act::Font(fonts::DEFAULT_ID.into()));
-            }
-            let mc = &fonts::MINECRAFT;
-            if font_row(ui, w, mc.name, mc.kind, fonts::preview_family(mc.id), font == mc.id) {
-                act = Some(Act::Font(mc.id.into()));
-            }
-            // the dividing line between the two special fonts and all the others
-            ui.add_space(6.0);
-            let (line, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), Sense::hover());
-            ui.painter().rect_filled(line, 0.0, LINE());
-            ui.add_space(6.0);
-            for c in fonts::MORE.iter() {
-                if font_row(ui, w, c.name, c.kind, fonts::preview_family(c.id), font == c.id) {
-                    act = Some(Act::Font(c.id.into()));
+        let w = ui.available_width();
+        let cur = fonts::find(&font);
+        let (cur_name, cur_kind, cur_family) = match cur {
+            Some(c) => (c.name, c.kind, fonts::preview_family(c.id)),
+            None => ("Default", "Poppins", fonts::preview_family(fonts::DEFAULT_ID)),
+        };
+        // the closed box shows the font in use; clicking it opens the list
+        let (box_r, box_resp) = ui.allocate_exact_size(egui::vec2(w, 46.0), Sense::click());
+        let pop_id = Id::new("font-popup");
+        {
+            let open = ui.memory(|m| m.is_popup_open(pop_id));
+            let hot = box_resp.hovered() || open;
+            let p = ui.painter();
+            p.rect_filled(box_r, 12.0, FIELD_BG());
+            p.rect_stroke(box_r, 12.0, Stroke::new(1.0_f32, if open { VIOLET() } else if hot { line_hot() } else { LINE() }));
+            p.text(egui::pos2(box_r.left() + 16.0, box_r.center().y), Align2::LEFT_CENTER, cur_name, FontId::new(18.0, cur_family), TEXT());
+            p.text(egui::pos2(box_r.right() - 44.0, box_r.center().y), Align2::RIGHT_CENTER, cur_kind, font_reg(12.0), MUTED());
+            let c = egui::pos2(box_r.right() - 20.0, box_r.center().y);
+            let d = if open { -1.0 } else { 1.0 };
+            let st = Stroke::new(1.8_f32, if hot { TEXT() } else { MUTED() });
+            p.line_segment([c + egui::vec2(-5.0, -2.5 * d), c + egui::vec2(0.0, 2.5 * d)], st);
+            p.line_segment([c + egui::vec2(0.0, 2.5 * d), c + egui::vec2(5.0, -2.5 * d)], st);
+        }
+        if box_resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            ui.memory_mut(|m| m.toggle_popup(pop_id));
+        }
+        let room_below = ui.ctx().screen_rect().bottom() - box_r.bottom();
+        let side = if room_below < 300.0 && box_r.top() > room_below { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below };
+        let list_h = (if side == egui::AboveOrBelow::Above { box_r.top() } else { room_below } - 40.0).clamp(160.0, 440.0);
+        egui::popup::popup_above_or_below_widget(ui, pop_id, &box_resp, side, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_min_width(w);
+            egui::ScrollArea::vertical().max_height(list_h).show(ui, |ui| {
+                let rw = ui.available_width();
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if font_row(ui, rw, "Default", "Poppins", fonts::preview_family(fonts::DEFAULT_ID), cur.is_none()) {
+                    act = Some(Act::Font(fonts::DEFAULT_ID.into()));
                 }
+                let mc = &fonts::MINECRAFT;
+                if font_row(ui, rw, mc.name, mc.kind, fonts::preview_family(mc.id), font == mc.id) {
+                    act = Some(Act::Font(mc.id.into()));
+                }
+                // the dividing line between the two special fonts and all the others
+                ui.add_space(6.0);
+                let (line, _) = ui.allocate_exact_size(egui::vec2(rw, 1.0), Sense::hover());
+                ui.painter().rect_filled(line, 0.0, LINE());
+                ui.add_space(6.0);
+                for c in fonts::MORE.iter() {
+                    if font_row(ui, rw, c.name, c.kind, fonts::preview_family(c.id), font == c.id) {
+                        act = Some(Act::Font(c.id.into()));
+                    }
+                }
+            });
+            if act.is_some() {
+                ui.memory_mut(|m| m.close_popup());
             }
         });
     });

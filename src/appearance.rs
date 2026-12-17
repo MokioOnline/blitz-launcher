@@ -352,7 +352,7 @@ pub fn custom_icon_path(root: &Path) -> std::path::PathBuf {
 }
 
 /// Turn any picture into the logo file: cut to a centred square, 128x128, saved as PNG.
-pub fn save_custom_icon(root: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn square_icon(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     if bytes.len() > 16 * 1024 * 1024 {
         return Err("That picture is too big. Pick one under 16 MB.".into());
     }
@@ -362,7 +362,11 @@ pub fn save_custom_icon(root: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err("That picture is empty.".into());
     }
     let s = w.min(h);
-    let square = img.crop_imm((w - s) / 2, (h - s) / 2, s, s).resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    Ok(img.crop_imm((w - s) / 2, (h - s) / 2, s, s).resize_exact(128, 128, image::imageops::FilterType::Lanczos3))
+}
+
+pub fn save_custom_icon(root: &Path, bytes: &[u8]) -> Result<(), String> {
+    let square = square_icon(bytes)?;
     square.save_with_format(custom_icon_path(root), image::ImageFormat::Png).map_err(|e| format!("Could not save the logo: {}", e))
 }
 

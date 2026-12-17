@@ -335,48 +335,78 @@ pub fn draw_create(cx: &mut Cx) {
             hint(ui, "Press Play and the launcher sets everything up (it builds the client once, a few minutes). Without a server, Stevenarella opens its own login screen, which cannot sign in with Microsoft.");
         }
         label(ui, "Game version");
-        ui.horizontal(|ui| {
-            let old = c.search.clone();
-            let mut s = std::mem::take(&mut c.search);
-            field(ui, &mut s, "Search versions…", w - 130.0);
-            c.search = s;
-            if old != c.search {
-                search_changed = true;
-            }
-            let o = c.snapshots;
-            ui.checkbox(&mut c.snapshots, reg("Snapshots", 13.5));
-            if o != c.snapshots {
-                snap_changed = true;
-            }
-        });
-        egui::Frame::none().fill(FIELD_BG()).rounding(12.0).stroke(egui::Stroke::new(1.0_f32, LINE())).show(ui, |ui| {
-            ui.set_width(w - 2.0);
-            egui::ScrollArea::vertical().id_salt("vlist").max_height(150.0).min_scrolled_height(150.0).show(ui, |ui| {
-                if vis.is_empty() {
-                    let msg = if snap.versions.is_empty() {
-                        if snap.ver_err.is_empty() {
-                            "Loading versions…".to_string()
-                        } else {
-                            snap.ver_err.clone()
-                        }
-                    } else {
-                        "No matching versions".to_string()
-                    };
-                    ui.label(reg(msg, 13.0).color(MUTED()));
-                }
-                for (id, kind) in vis.iter().take(500) {
-                    let on = *id == c.mc;
-                    let text = if kind == "release" {
-                        reg(id.clone(), 14.0)
-                    } else {
-                        reg(format!("{}    {}", id, kind.trim_start_matches("old_")), 14.0)
-                    };
-                    let r = ui.add_sized([ui.available_width(), 28.0], egui::SelectableLabel::new(on, text));
-                    if r.clicked() && !on {
-                        picked_version = Some(id.clone());
+        let sel_text = if c.mc.is_empty() {
+            if snap.versions.is_empty() { "Loading versions…".to_string() } else { "Choose a version".to_string() }
+        } else {
+            c.mc.clone()
+        };
+        // the closed box shows the chosen version; clicking it opens the list below it
+        let (box_r, box_resp) = ui.allocate_exact_size(egui::vec2(w, 38.0), egui::Sense::click());
+        let pop_id = egui::Id::new("mc-version-popup");
+        {
+            let open = ui.memory(|m| m.is_popup_open(pop_id));
+            let hot = box_resp.hovered() || open;
+            let p = ui.painter();
+            p.rect_filled(box_r, 12.0, FIELD_BG());
+            p.rect_stroke(box_r, 12.0, egui::Stroke::new(1.0_f32, if open { VIOLET() } else if hot { line_hot() } else { LINE() }));
+            p.text(egui::pos2(box_r.left() + 14.0, box_r.center().y), egui::Align2::LEFT_CENTER, &sel_text, font_med(14.5), TEXT());
+            let c = egui::pos2(box_r.right() - 20.0, box_r.center().y);
+            let d = if open { -1.0 } else { 1.0 };
+            let st = egui::Stroke::new(1.8_f32, if hot { TEXT() } else { MUTED() });
+            p.line_segment([c + egui::vec2(-5.0, -2.5 * d), c + egui::vec2(0.0, 2.5 * d)], st);
+            p.line_segment([c + egui::vec2(0.0, 2.5 * d), c + egui::vec2(5.0, -2.5 * d)], st);
+        }
+        if box_resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            ui.memory_mut(|m| m.toggle_popup(pop_id));
+        }
+        // open upwards when there is no room below
+        let side = if box_r.bottom() + 340.0 > ctx.screen_rect().bottom() { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below };
+        egui::popup::popup_above_or_below_widget(ui, pop_id, &box_resp, side, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_min_width(w - 20.0);
+                ui.horizontal(|ui| {
+                    let old = c.search.clone();
+                    let mut s = std::mem::take(&mut c.search);
+                    field(ui, &mut s, "Search versions…", w - 150.0);
+                    c.search = s;
+                    if old != c.search {
+                        search_changed = true;
                     }
-                }
-            });
+                    let o = c.snapshots;
+                    ui.checkbox(&mut c.snapshots, reg("Snapshots", 13.5));
+                    if o != c.snapshots {
+                        snap_changed = true;
+                    }
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt("vlist").max_height(230.0).show(ui, |ui| {
+                    if vis.is_empty() {
+                        let msg = if snap.versions.is_empty() {
+                            if snap.ver_err.is_empty() {
+                                "Loading versions…".to_string()
+                            } else {
+                                snap.ver_err.clone()
+                            }
+                        } else {
+                            "No matching versions".to_string()
+                        };
+                        ui.label(reg(msg, 13.0).color(MUTED()));
+                    }
+                    for (id, kind) in vis.iter().take(500) {
+                        let on = *id == c.mc;
+                        let text = if kind == "release" {
+                            reg(id.clone(), 14.0)
+                        } else {
+                            reg(format!("{}    {}", id, kind.trim_start_matches("old_")), 14.0)
+                        };
+                        let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| ui.selectable_label(on, text)).inner;
+                        if r.clicked() {
+                            if !on {
+                                picked_version = Some(id.clone());
+                            }
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                });
         });
         if c.loader != "vanilla" {
             label(ui, "Loader version");
@@ -483,6 +513,7 @@ pub struct EditState {
     full: bool,
     rust: bool,
     server: String,
+    worlds: bool,
 }
 
 impl EditState {
@@ -497,6 +528,7 @@ impl EditState {
             full: i.inst.fullscreen,
             rust: i.inst.loader == crate::rustclient::LOADER,
             server: i.inst.server.clone(),
+            worlds: false,
         }
     }
 }
@@ -506,6 +538,7 @@ pub fn draw_edit(cx: &mut Cx) {
     let (h, ctx) = (cx.h, cx.ctx);
     let mut close = escape(ctx);
     let mut save = false;
+    let mut export_it = false;
     dialog(ctx, "edit-dialog", 580.0, |ui| {
         let w = ui.available_width();
         ui.label(bold("Instance options", 20.0));
@@ -535,6 +568,14 @@ pub fn draw_edit(cx: &mut Cx) {
             ui.checkbox(&mut e.full, reg("Fullscreen", 13.5));
         });
         hint(ui, "Leave width and height empty for the game's default size.");
+        label(ui, "Share this instance");
+        ui.horizontal(|ui| {
+            if btn(ui, "Export to a file", Kind::Ghost, true, egui::vec2(170.0, 38.0)).clicked() {
+                export_it = true;
+            }
+            ui.checkbox(&mut e.worlds, reg("Include worlds (can be large)", 13.5));
+        });
+        hint(ui, "Saves the version, loader, mods and settings as one zip you can send to someone, or load again with Import instance in the Library.");
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if btn(ui, "Save", Kind::Primary, true, egui::vec2(100.0, 42.0)).clicked() {
@@ -546,6 +587,25 @@ pub fn draw_edit(cx: &mut Cx) {
             });
         });
     });
+    if export_it {
+        let (id, worlds) = (e.id.clone(), e.worlds);
+        let file: String = e.name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+        h.spawn(move |h| {
+            let pick = rfd::FileDialog::new()
+                .set_title("Export this instance")
+                .set_file_name(format!("{}.zip", file.trim_matches('-')))
+                .add_filter("Blitz instance", &["zip"])
+                .save_file();
+            if let Some(path) = pick {
+                h.toast("Exporting…", false);
+                match h.app.export_instance(&id, &path, worlds) {
+                    Ok(_) => h.toast("Exported. Anyone can add it with Import instance.", false),
+                    Err(e) => h.toast(e.to_string(), true),
+                }
+            }
+            h.repaint();
+        });
+    }
     if save {
         let id = e.id.clone();
         let (name, mem, jvm) = (e.name.clone(), e.mem, e.jvm.clone());
@@ -577,6 +637,7 @@ pub enum ConfirmAction {
     ChangeName(String),
     RemoveMod(String, String),
     Wipe(String),
+    ImportInstance,
 }
 
 pub struct ConfirmDlg {
@@ -635,6 +696,20 @@ fn run_confirm(cx: &mut Cx, a: ConfirmAction) {
                 h.repaint();
             });
             cx.st.mods.installed_dirty = true;
+        }
+        ConfirmAction::ImportInstance => {
+            h.spawn(move |h| {
+                let pick = rfd::FileDialog::new().set_title("Import an instance").add_filter("Blitz instance", &["zip"]).pick_file();
+                if let Some(path) = pick {
+                    h.toast("Importing…", false);
+                    match h.app.import_instance(&path) {
+                        Ok(inst) => h.toast(format!("Imported \u{201c}{}\u{201d}. Press Install to finish setting it up.", inst.name), false),
+                        Err(e) => h.toast(e.to_string(), true),
+                    }
+                    h.refresh();
+                }
+                h.repaint();
+            });
         }
         ConfirmAction::Wipe(mode) => {
             h.spawn(move |h| match h.app.erase_all(mode == "uninstall") {

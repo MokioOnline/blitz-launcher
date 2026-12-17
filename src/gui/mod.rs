@@ -777,4 +777,26 @@ mod page_tests {
         assert!(find_text_pos(&out.shapes, "Create your own").is_some(), "the page did not open");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    fn section_text(sec: settings_view::Section) -> String {
+        draw_text(move |st| {
+            st.view = View::Settings;
+            st.set.section = sec;
+        })
+        .join(" | ")
+    }
+
+    #[test]
+    fn updates_sit_right_above_remove_on_account_and_data_pages() {
+        for sec in [settings_view::Section::Account, settings_view::Section::Data] {
+            let t = section_text(sec);
+            let u = t.find("Check for updates now").expect("an updates panel");
+            let r = t.find("Remove Blitz from this computer").expect("a remove panel");
+            assert!(u < r, "updates come before remove");
+            assert!(t.rfind("Erase all data").unwrap() > r, "remove is the last panel");
+        }
+        let launcher = section_text(settings_view::Section::Launcher);
+        assert!(!launcher.contains("Check for updates now"), "{}", launcher);
+        assert!(launcher.contains("Open the game log"));
+    }
 }

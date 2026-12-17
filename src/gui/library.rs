@@ -46,8 +46,18 @@ enum CardAction {
 pub fn draw_library(ui: &mut Ui, cx: &mut Cx) {
     let w = ui.available_width();
     page_header(ui, "Library", "Every instance is its own copy of Minecraft, with its own version, mods and worlds.");
-    if button_row(ui, 44.0, &[("+ Create instance", Kind::Primary, true, 190.0)]).is_some() {
-        cx.st.create = Some(CreateState::new(cx.h, cx.snap));
+    match button_row(ui, 44.0, &[("+ Create instance", Kind::Primary, true, 190.0), ("Import instance", Kind::Ghost, true, 170.0)]) {
+        Some(0) => cx.st.create = Some(CreateState::new(cx.h, cx.snap)),
+        Some(_) => {
+            cx.st.confirm = Some(ConfirmDlg {
+                title: "Import an instance?".into(),
+                msg: "Mods inside an instance can run programs on your computer. Only import files from people you trust.".into(),
+                ok: "Choose a file".into(),
+                danger: false,
+                action: ConfirmAction::ImportInstance,
+            });
+        }
+        None => {}
     }
     ui.add_space(14.0);
     let snap = cx.snap;
