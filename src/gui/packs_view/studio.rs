@@ -887,6 +887,23 @@ fn timeline(ui: &mut Ui, st: &mut Studio) {
                     }
                     ui.checkbox(&mut st.onion, reg("Show previous frame", 13.5));
                 });
+                // this frame can last longer or shorter than the others
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().slider_width = 130.0;
+                    let i = st.doc.cur.min(st.doc.times.len().saturating_sub(1));
+                    let mut own = st.doc.times.get(i).copied().unwrap_or(0) > 0;
+                    if ui.checkbox(&mut own, reg("This frame has its own speed", 13.5)).changed() {
+                        st.doc.times[i] = if own { st.doc.frametime } else { 0 };
+                        st.doc.changed = true;
+                    }
+                    if own {
+                        let mut t = st.doc.times[i];
+                        if ui.add(egui::Slider::new(&mut t, 1..=200).text("ticks")).changed() {
+                            st.doc.times[i] = t;
+                            st.doc.changed = true;
+                        }
+                    }
+                });
             });
             ui.vertical(|ui| {
                 ui.label(bold("Preview", 14.0));
@@ -916,12 +933,10 @@ fn timeline(ui: &mut Ui, st: &mut Studio) {
 
 /// Which two frames the preview shows right now and how far it is from one to the next.
 fn preview_pair(ctx: &egui::Context, st: &Studio) -> (usize, usize, f32) {
-    let n = st.doc.frames.len().max(1);
     if st.playing {
         ctx.request_repaint();
-        let t = ctx.input(|i| i.time) / (st.doc.frametime.max(1) as f64 * 0.05);
-        let i = t.floor() as usize;
-        (i % n, (i + 1) % n, (t - t.floor()) as f32)
+        // every frame lasts its own number of ticks
+        st.doc.frame_at(ctx.input(|i| i.time))
     } else {
         (st.doc.cur, st.doc.cur, 0.0)
     }

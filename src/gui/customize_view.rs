@@ -1,6 +1,6 @@
 //! Settings > Customize: a landing page that leads deeper into Appearance and Layouts.
 
-use eframe::egui::{self, Align2, Id, Rect, Sense, Stroke, Ui};
+use eframe::egui::{self, Rect, Stroke, Ui};
 
 use super::theme::*;
 use super::widgets::*;
@@ -84,26 +84,9 @@ pub fn draw(ui: &mut Ui, cx: &mut Cx, pw: f32) {
 
 fn home(ui: &mut Ui, cx: &mut Cx, pw: f32) {
     for (i, page) in PAGES.iter().enumerate() {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(pw, 88.0), Sense::hover());
-        let resp = ui.interact(r, Id::new(("customize_card", i)), Sense::click());
-        let hot = resp.hovered();
-        let p = ui.painter();
-        p.rect_filled(r, 18.0, if hot { PANEL2() } else { PANEL() });
-        p.rect_stroke(r, 18.0, Stroke::new(1.0_f32, if hot { line_hot() } else { LINE() }));
-        let ib = Rect::from_min_size(egui::pos2(r.left() + 20.0, r.center().y - 25.0), egui::vec2(50.0, 50.0));
-        p.rect_filled(ib, 14.0, alpha(VIOLET(), 0.16));
-        page_icon(p, *page, ib.center().x - 12.0, ib.center().y - 12.0, ACCENT());
-        p.text(egui::pos2(ib.right() + 18.0, r.center().y - 11.0), Align2::LEFT_CENTER, page.title(), font_bold(17.0), TEXT());
-        p.text(egui::pos2(ib.right() + 18.0, r.center().y + 12.0), Align2::LEFT_CENTER, page.blurb(), font_reg(13.0), MUTED());
-        // an arrow that says "go deeper"
-        let c = egui::pos2(r.right() - 28.0, r.center().y);
-        let st = Stroke::new(2.0_f32, if hot { TEXT() } else { MUTED() });
-        p.line_segment([c + egui::vec2(-3.0, -6.0), c + egui::vec2(3.0, 0.0)], st);
-        p.line_segment([c + egui::vec2(3.0, 0.0), c + egui::vec2(-3.0, 6.0)], st);
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if nav_card(ui, pw, ("customize_card", i), page.title(), page.blurb(), |p, pos| page_icon(p, *page, pos.x, pos.y, ACCENT())) {
             cx.st.set.custom = *page;
         }
-        ui.add_space(2.0);
     }
 }
 

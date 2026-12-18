@@ -24,7 +24,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::Cx;
 use crate::packs::{self, PackInfo, FORMATS};
-use doc::{split_strip, Doc};
+use doc::{split_frames, Doc};
 use paint::*;
 use studio::{Out, Studio};
 
@@ -257,14 +257,20 @@ fn open_texture(cx: &mut Cx, pack: &PackInfo, rel: &str, narrow: bool) {
     };
     let anim = meta.as_deref().and_then(packs::parse_anim);
 
-    // an animated texture is a stack of square frames
-    let frames = anim.as_ref().and_then(|a| split_strip(img.w, img.h, &img.pix, &a.order));
-    let (w, hh, frames) = match frames {
-        Some(f) => (img.w, img.w, f),
-        None => (img.w, img.h, vec![img.pix.clone()]),
+    // an animated texture is a stack of frames as wide as the picture (square unless the file says otherwise)
+    let frame_h = anim
+        .as_ref()
+        .and_then(|a| a.size)
+        .filter(|(fw, fh)| *fw as usize == img.w && *fh > 0)
+        .map(|(_, fh)| fh as usize)
+        .unwrap_or(img.w);
+    let split = anim.as_ref().and_then(|a| split_frames(img.w, img.h, frame_h, &img.pix, &a.order, &a.times));
+    let (w, hh, frames, times) = match split {
+        Some((f, t)) => (img.w, frame_h, f, t),
+        None => (img.w, img.h, vec![img.pix.clone()], vec![0]),
     };
     let (frametime, interpolate) = anim.map(|a| (a.frametime, a.interpolate)).unwrap_or((2, false));
-    let mut doc = Doc::new(w, hh, frames, frametime, interpolate);
+    let mut doc = Doc::new(w, hh, frames, frametime, interpolate).with_times(times);
     // start at the pack's resolution so there is room for detail
     let res = pack.res as usize;
     if !from_pack && doc.w < res {
@@ -364,7 +370,7 @@ fn draw_list(ui: &mut Ui, cx: &mut Cx, icons: &crate::gui::images::ImageCache) {
                         ui.painter().text(
                             egui::pos2(tx, rect.top() + 82.0),
                             egui::Align2::LEFT_CENTER,
-                            format!("Minecraft {}   ·   {} × {} px", p.mc, p.res, p.res),
+                            format!("Every version   ·   textures from {}   ·   {} × {} px", p.mc, p.res, p.res),
                             font_med(12.0),
                             ACCENT(),
                         );
@@ -420,7 +426,7 @@ fn welcome_card(ui: &mut Ui, create: &mut bool) {
             panel_title(ui, "Make your first texture pack", false);
             ui.add_space(4.0);
             for (n, t) in [
-                ("1", "Create a pack and choose the Minecraft version it is for."),
+                ("1", "Create a pack and choose which Minecraft textures to start from. It works in every version."),
                 ("2", "Pick any block, item or mob texture and paint over it."),
                 ("3", "Press “Use in game” and your pack is switched on."),
             ] {
@@ -477,7 +483,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, t: &mut Top) {
             }
             let name_w = (ui.available_width() - 520.0).max(80.0);
             let title = fit(ui, &pack.name, font_bold(17.0), name_w);
-            let meta = format!("Minecraft {}  ·  {} × {} px", pack.mc, pack.res, pack.res);
+            let meta = format!("Works in every version  ·  textures from {}  ·  {} × {} px", pack.mc, pack.res, pack.res);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(bold(title, 17.0));
@@ -680,7 +686,7 @@ fn dialog_new(cx: &mut Cx, esc: bool) {
             field(ui, &mut ps.new_desc, "What is this pack about?", 420.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    label(ui, "Minecraft version");
+                    label(ui, "Start from the textures of");
                     let sel = FORMATS[ps.new_ver.min(FORMATS.len() - 1)].0;
                     egui::ComboBox::from_id_salt("pk-new-ver").width(180.0).selected_text(reg(sel, 14.0)).show_ui(ui, |ui| {
                         for (i, (v, _)) in FORMATS.iter().enumerate() {
@@ -794,7 +800,7 @@ fn dialog_settings(cx: &mut Cx, esc: bool) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    label(ui, "Minecraft version");
+                    label(ui, "Start from the textures of");
                     let cur = FORMATS.iter().position(|(v, _)| *v == pack.mc).unwrap_or(0);
                     let mut sel = cur;
                     egui::ComboBox::from_id_salt("pk-set-ver").width(200.0).selected_text(reg(FORMATS[cur].0, 14.0)).show_ui(ui, |ui| {

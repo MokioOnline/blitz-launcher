@@ -21,6 +21,7 @@ pub mod library;
 pub mod mods_view;
 pub mod packs_view;
 pub mod settings_view;
+pub mod subpages;
 pub mod skin3d;
 pub mod state;
 pub mod theme;
@@ -807,7 +808,42 @@ mod page_tests {
         }
         let launcher = section_text(settings_view::Section::Launcher);
         assert!(!launcher.contains("Check for updates now"), "{}", launcher);
-        assert!(launcher.contains("Open the game log"));
+    }
+
+    fn sub_text(sec: settings_view::Section, sub: subpages::Sub) -> String {
+        draw_text(move |st| {
+            st.view = View::Settings;
+            st.set.section = sec;
+            st.set.launcher_sub = sub;
+            st.set.client_sub = sub;
+        })
+        .join(" | ")
+    }
+
+    #[test]
+    fn launcher_and_client_settings_open_to_general_then_performance() {
+        use settings_view::Section::{Client, Launcher};
+        use subpages::Sub;
+        for sec in [Launcher, Client] {
+            let t = sub_text(sec, Sub::Home);
+            let g = t.find("General").expect("a General card");
+            let p = t.find("Performance").expect("a Performance card");
+            // the first card is General, the one under it Performance (the sidebar's own "General" comes first in the text)
+            let g2 = t[g + 1..].find("General").map(|i| i + g + 1).unwrap_or(g);
+            assert!(g2 < p, "General is above Performance: {}", t);
+            assert!(!t.contains("Open the game log") && !t.contains("Default memory"), "the front page only has the cards: {}", t);
+        }
+        let lg = sub_text(Launcher, Sub::General);
+        assert!(lg.contains("Open the game log") && lg.contains("Game window"), "{}", lg);
+        let lp = sub_text(Launcher, Sub::Performance);
+        assert!(lp.contains("Default memory for new instances") && lp.contains("Custom Java path"), "{}", lp);
+        let cg = sub_text(Client, Sub::General);
+        assert!(cg.contains("Start the Blitz Client as soon as Blitz opens"), "{}", cg);
+        let cp = sub_text(Client, Sub::Performance);
+        assert!(cp.contains("has not been installed yet"), "no client instance in a fresh data folder: {}", cp);
+        // the main General tab no longer holds Java or memory
+        let general = section_text(settings_view::Section::General);
+        assert!(general.contains("Easy account switching") && !general.contains("Custom Java path"), "{}", general);
     }
 
     #[test]

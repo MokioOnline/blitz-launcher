@@ -966,6 +966,8 @@ impl App {
             http::fetch(&rs.url, &dest, rs.size, &rs.sha1)
         };
         got.map_err(|e| Error::new(format!("download of {} failed: {}", rs.title, e)))?;
+        // shown as compatible with every version in Minecraft's pack list
+        let _ = crate::packs::declare_all_versions(&dest, crate::packs::format_for(&inst.mc));
         let e = ModEntry {
             project_id: project_id.to_string(),
             title: rs.title.clone(),
@@ -1041,6 +1043,7 @@ impl App {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
+        let _ = crate::packs::declare_all_versions(&dest, crate::packs::format_for(&inst.mc));
         Ok(name)
     }
 }

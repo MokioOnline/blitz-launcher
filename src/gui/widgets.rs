@@ -299,3 +299,27 @@ pub fn memory_picker(ui: &mut Ui, mem: &mut i64, width: f32) {
     ui.add(egui::Slider::new(&mut gb, 0.5..=max_gb).step_by(0.5).show_value(false));
     *mem = ((gb * 1024.0).round() as i64).clamp(512, total.max(512));
 }
+
+/// A wide card that leads one level deeper (an icon, a title, one line about it and an arrow).
+/// `icon` paints a 24px picture with its top-left corner at the position it is given.
+/// Returns true when it was clicked.
+pub fn nav_card(ui: &mut Ui, width: f32, id: impl std::hash::Hash, title: &str, blurb: &str, icon: impl FnOnce(&egui::Painter, egui::Pos2)) -> bool {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(width, 88.0), Sense::hover());
+    let resp = ui.interact(r, egui::Id::new(id), Sense::click());
+    let hot = resp.hovered();
+    let p = ui.painter();
+    p.rect_filled(r, 18.0, if hot { PANEL2() } else { PANEL() });
+    p.rect_stroke(r, 18.0, Stroke::new(1.0_f32, if hot { line_hot() } else { LINE() }));
+    let ib = egui::Rect::from_min_size(egui::pos2(r.left() + 20.0, r.center().y - 25.0), egui::vec2(50.0, 50.0));
+    p.rect_filled(ib, 14.0, alpha(VIOLET(), 0.16));
+    icon(p, egui::pos2(ib.center().x - 12.0, ib.center().y - 12.0));
+    p.text(egui::pos2(ib.right() + 18.0, r.center().y - 11.0), egui::Align2::LEFT_CENTER, title, font_bold(17.0), TEXT());
+    p.text(egui::pos2(ib.right() + 18.0, r.center().y + 12.0), egui::Align2::LEFT_CENTER, blurb, font_reg(13.0), MUTED());
+    // an arrow that says "go deeper"
+    let c = egui::pos2(r.right() - 28.0, r.center().y);
+    let st = Stroke::new(2.0_f32, if hot { TEXT() } else { MUTED() });
+    p.line_segment([c + egui::vec2(-3.0, -6.0), c + egui::vec2(3.0, 0.0)], st);
+    p.line_segment([c + egui::vec2(3.0, 0.0), c + egui::vec2(-3.0, 6.0)], st);
+    ui.add_space(2.0);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}

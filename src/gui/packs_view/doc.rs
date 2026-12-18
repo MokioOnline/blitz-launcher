@@ -25,14 +25,15 @@ pub enum Tool {
 /// One undo step: either a single frame, or the whole texture (size, frames, selected frame).
 enum Snap {
     Frame(usize, Vec<u8>),
-    All(usize, usize, Vec<Vec<u8>>, usize),
+    /// width, height, frames, selected frame, and how long each frame lasts
+    All(usize, usize, Vec<Vec<u8>>, usize, Vec<u32>),
 }
 
 impl Snap {
     fn bytes(&self) -> usize {
         match self {
             Snap::Frame(_, p) => p.len(),
-            Snap::All(_, _, f, _) => f.iter().map(|x| x.len()).sum(),
+            Snap::All(_, _, f, _, _) => f.iter().map(|x| x.len()).sum(),
         }
     }
 }
@@ -174,9 +175,11 @@ pub struct Doc {
     /// Animation speed in game ticks per frame, and whether frames blend into each other.
     pub frametime: u32,
     pub interpolate: bool,
+    /// How long each frame lasts in ticks; 0 means the texture's `frametime`.
+    pub times: Vec<u32>,
     /// Bumped whenever a frame's pixels change, so pictures know when to refresh.
     pub rev: Vec<u64>,
-    orig: (usize, usize, Vec<Vec<u8>>),
+    orig: (usize, usize, Vec<Vec<u8>>, Vec<u32>),
     undo: Vec<Snap>,
     redo: Vec<Snap>,
     clock: u64,
@@ -189,7 +192,8 @@ impl Doc {
         Doc {
             w,
             h,
-            orig: (w, h, frames.clone()),
+            orig: (w, h, frames.clone(), vec![0; n]),
+            times: vec![0; n],
             frames,
             cur: 0,
             changed: false,
@@ -206,6 +210,39 @@ impl Doc {
         }
     }
 
+    /// Give each frame its own length (ignored unless there is one entry per frame).
+    pub fn with_times(mut self, times: Vec<u32>) -> Doc {
+        if times.len() == self.frames.len() {
+            self.orig.3 = times.clone();
+            self.times = times;
+        }
+        self
+    }
+
+    /// How many ticks frame `i` lasts.
+    pub fn ticks(&self, i: usize) -> u32 {
+        match self.times.get(i) {
+            Some(t) if *t > 0 => *t,
+            _ => self.frametime.max(1),
+        }
+    }
+
+    /// The frame showing `secs` seconds into the loop, the one after it, and how far (0 to 1)
+    /// it is from one to the other. Each frame lasts its own number of ticks (20 a second).
+    pub fn frame_at(&self, secs: f64) -> (usize, usize, f32) {
+        let n = self.frames.len().max(1);
+        let total: u32 = (0..n).map(|i| self.ticks(i)).sum();
+        let mut t = (secs * 20.0).rem_euclid(total.max(1) as f64);
+        for i in 0..n {
+            let len = self.ticks(i) as f64;
+            if t < len {
+                return (i, (i + 1) % n, (t / len) as f32);
+            }
+            t -= len;
+        }
+        (0, 0, 0.0)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -220,7 +257,7 @@ impl Doc {
 
     /// Treat the current state as the starting point: no history, nothing unsaved.
     pub fn rebase(&mut self) {
-        self.orig = (self.w, self.h, self.frames.clone());
+        self.orig = (self.w, self.h, self.frames.clone(), self.times.clone());
         self.undo.clear();
         self.redo.clear();
         self.changed = false;
@@ -239,9 +276,15 @@ impl Doc {
         self.h * self.frames.len()
     }
 
-    /// Frame time and blending to save in the `.mcmeta`, or None for a still texture.
-    pub fn anim_params(&self) -> Option<(u32, bool)> {
-        self.is_animated().then_some((self.frametime, self.interpolate))
+    /// What to save in the `.mcmeta`, or None for a still texture.
+    pub fn anim_params(&self) -> Option<crate::packs::AnimSave> {
+        self.is_animated().then(|| crate::packs::AnimSave {
+            frametime: self.frametime,
+            interpolate: self.interpolate,
+            frame_w: self.w as u32,
+            frame_h: self.h as u32,
+            times: self.times.clone(),
+        })
     }
 
     /* ---------------- change tracking ---------------- */
@@ -285,7 +328,7 @@ impl Doc {
     /// Remember everything before a change that touches several frames or the size.
     pub fn snapshot_all(&mut self) {
         self.sel = None;
-        let s = Snap::All(self.w, self.h, self.frames.clone(), self.cur);
+        let s = Snap::All(self.w, self.h, self.frames.clone(), self.cur, self.times.clone());
         self.push_undo(s);
     }
 
@@ -299,8 +342,8 @@ impl Doc {
                 self.touch();
                 Snap::Frame(i, old)
             }
-            Snap::All(w, h, f, c) => {
-                let old = Snap::All(self.w, self.h, std::mem::replace(&mut self.frames, f), self.cur);
+            Snap::All(w, h, f, c, t) => {
+                let old = Snap::All(self.w, self.h, std::mem::replace(&mut self.frames, f), self.cur, std::mem::replace(&mut self.times, t));
                 self.w = w;
                 self.h = h;
                 self.cur = c.min(self.frames.len() - 1);
@@ -504,6 +547,7 @@ impl Doc {
         self.w = w;
         self.h = h;
         self.frames = vec![pix];
+        self.times = vec![0];
         self.cur = 0;
         self.relayout();
     }
@@ -514,6 +558,7 @@ impl Doc {
         self.w = self.orig.0;
         self.h = self.orig.1;
         self.frames = self.orig.2.clone();
+        self.times = self.orig.3.clone();
         self.cur = 0;
         self.relayout();
     }
@@ -780,7 +825,9 @@ impl Doc {
     pub fn add_frame(&mut self) {
         self.snapshot_all();
         let copy = self.frames[self.cur].clone();
+        let t = self.times.get(self.cur).copied().unwrap_or(0);
         self.frames.insert(self.cur + 1, copy);
+        self.times.insert(self.cur + 1, t);
         self.cur += 1;
         self.relayout();
     }
@@ -791,6 +838,9 @@ impl Doc {
         }
         self.snapshot_all();
         self.frames.remove(self.cur);
+        if self.cur < self.times.len() {
+            self.times.remove(self.cur);
+        }
         self.cur = self.cur.min(self.frames.len() - 1);
         self.relayout();
     }
@@ -802,6 +852,7 @@ impl Doc {
         }
         self.snapshot_all();
         self.frames.swap(self.cur, to as usize);
+        self.times.swap(self.cur, to as usize);
         self.cur = to as usize;
         self.relayout();
     }
@@ -915,17 +966,34 @@ pub fn scale(src: &[u8], ow: usize, oh: usize, nw: usize, nh: usize) -> Vec<u8> 
 
 /// A tall picture made of square frames is an animation: cut it into frames, in the order given
 /// (empty means top to bottom). None when the picture is not a stack of squares.
+#[cfg(test)]
 pub fn split_strip(w: usize, h: usize, pix: &[u8], order: &[usize]) -> Option<Vec<Vec<u8>>> {
-    if w == 0 || h <= w || h % w != 0 {
+    split_frames(w, h, w, pix, order, &[]).map(|(f, _)| f)
+}
+
+/// Cut a picture `w` wide and `h` tall into frames that are `fh` tall (the texture's own frame
+/// height; the frames are as wide as the picture). `order` lists which frame to show next (empty:
+/// top to bottom) and `times` how long each of those lasts; the lengths come back lined up with
+/// the frames that were kept.
+pub fn split_frames(w: usize, h: usize, fh: usize, pix: &[u8], order: &[usize], times: &[u32]) -> Option<(Vec<Vec<u8>>, Vec<u32>)> {
+    if w == 0 || fh == 0 || h <= fh || h % fh != 0 || pix.len() < w * h * 4 {
         return None;
     }
-    let strips: Vec<&[u8]> = pix.chunks(w * w * 4).collect();
-    let frames: Vec<Vec<u8>> = if order.is_empty() {
-        strips.iter().map(|s| s.to_vec()).collect()
+    let strips: Vec<&[u8]> = pix.chunks(w * fh * 4).collect();
+    let (frames, lens): (Vec<Vec<u8>>, Vec<u32>) = if order.is_empty() {
+        (strips.iter().map(|s| s.to_vec()).collect(), vec![0; strips.len()])
     } else {
-        order.iter().filter(|&&i| i < strips.len()).map(|&i| strips[i].to_vec()).collect()
+        let mut f = Vec::new();
+        let mut t = Vec::new();
+        for (k, &i) in order.iter().enumerate() {
+            if i < strips.len() {
+                f.push(strips[i].to_vec());
+                t.push(times.get(k).copied().unwrap_or(0));
+            }
+        }
+        (f, t)
     };
-    (!frames.is_empty()).then_some(frames)
+    (!frames.is_empty()).then_some((frames, lens))
 }
 
 #[cfg(test)]
@@ -1076,7 +1144,10 @@ mod tests {
         assert_eq!(d.cur, 0);
         assert_eq!(d.strip().len(), 2 * 2 * 2 * 4);
         assert_eq!(d.strip_height(), 4);
-        assert_eq!(d.anim_params(), Some((2, false)));
+        assert_eq!(
+            d.anim_params(),
+            Some(crate::packs::AnimSave { frametime: 2, interpolate: false, frame_w: 2, frame_h: 2, times: vec![0, 0] })
+        );
         d.delete_frame();
         d.delete_frame(); // the last frame cannot be deleted
         assert_eq!(d.frames.len(), 1);
@@ -1084,6 +1155,51 @@ mod tests {
         d.undo_step();
         d.undo_step();
         assert_eq!(d.frames.len(), 2);
+    }
+
+    #[test]
+    fn frames_keep_their_own_lengths_through_every_edit() {
+        let mut d = Doc::new(2, 2, vec![vec![0; 16], vec![0; 16], vec![0; 16]], 4, false).with_times(vec![0, 10, 0]);
+        assert_eq!((d.ticks(0), d.ticks(1), d.ticks(2)), (4, 10, 4));
+        // playback: 4 + 10 + 4 ticks, 20 ticks a second
+        assert_eq!(d.frame_at(0.0).0, 0);
+        assert_eq!(d.frame_at(3.9 / 20.0).0, 0);
+        assert_eq!(d.frame_at(4.1 / 20.0).0, 1);
+        assert_eq!(d.frame_at(13.9 / 20.0).0, 1);
+        assert_eq!(d.frame_at(14.1 / 20.0).0, 2);
+        assert_eq!(d.frame_at(18.1 / 20.0).0, 0, "and round again");
+        let (a, b, frac) = d.frame_at(9.0 / 20.0);
+        assert_eq!((a, b), (1, 2));
+        assert!((frac - 0.5).abs() < 0.01);
+        // copy, move, delete and undo keep the lengths lined up with the frames
+        d.cur = 1;
+        d.add_frame();
+        assert_eq!(d.times, vec![0, 10, 10, 0]);
+        d.move_frame(1);
+        d.cur = 0;
+        d.delete_frame();
+        assert_eq!(d.times.len(), d.frames.len());
+        d.undo_step();
+        d.undo_step();
+        assert_eq!(d.times, vec![0, 10, 10, 0]);
+        d.undo_step();
+        assert_eq!(d.times, vec![0, 10, 0]);
+        assert_eq!(d.anim_params().unwrap().times, vec![0, 10, 0]);
+        d.start_over();
+        assert_eq!(d.times, vec![0, 10, 0]);
+    }
+
+    #[test]
+    fn frames_that_are_not_square_are_cut_by_their_own_height() {
+        // 2 wide, 6 tall, frames 2x3
+        let pix: Vec<u8> = (0..2 * 6 * 4).map(|i| i as u8).collect();
+        let (f, t) = split_frames(2, 6, 3, &pix, &[], &[]).unwrap();
+        assert_eq!((f.len(), f[0].len(), t), (2, 2 * 3 * 4, vec![0, 0]));
+        assert_eq!(f[1][0], pix[2 * 3 * 4]);
+        assert!(split_frames(2, 6, 4, &pix, &[], &[]).is_none(), "6 is not a whole number of 4s");
+        // order with repeats and times, bad indexes dropped with their time
+        let (f, t) = split_frames(2, 6, 3, &pix, &[1, 0, 7, 1], &[5, 0, 9, 3]).unwrap();
+        assert_eq!((f.len(), t), (3, vec![5, 0, 3]));
     }
 
     #[test]

@@ -46,7 +46,7 @@ impl Section {
     fn subtitle(self) -> &'static str {
         match self {
             Section::Account => "Who you are signed in as, and removing Blitz.",
-            Section::General => "Java, memory and the game window.",
+            Section::General => "Account switching.",
             Section::Client => "The in-game Blitz Client.",
             Section::Launcher => "How Blitz itself behaves.",
             Section::Customize => "Make Blitz look the way you like.",
@@ -89,19 +89,26 @@ pub struct SetState {
     pub section: Section,
     /// Which page of Customize is open.
     pub custom: super::customize_view::Page,
+    /// Which page of Launcher / Client settings is open.
+    pub launcher_sub: super::subpages::Sub,
+    pub client_sub: super::subpages::Sub,
+    /// The Blitz Client's own memory and Java options being edited, and which instance they came from.
+    pub cli_mem: i64,
+    pub cli_jvm: String,
+    pub cli_for: String,
     pub side: SideMode,
-    java: String,
-    jvm: String,
-    w: String,
-    h: String,
-    confirm: String,
-    mem: i64,
-    full: bool,
-    console: bool,
-    auto_update: bool,
-    developer: bool,
-    multi_account: bool,
-    auto_play_client: bool,
+    pub java: String,
+    pub jvm: String,
+    pub w: String,
+    pub h: String,
+    pub confirm: String,
+    pub mem: i64,
+    pub full: bool,
+    pub console: bool,
+    pub auto_update: bool,
+    pub developer: bool,
+    pub multi_account: bool,
+    pub auto_play_client: bool,
 }
 
 impl SetState {
@@ -109,6 +116,11 @@ impl SetState {
         SetState {
             section: Section::General,
             custom: super::customize_view::Page::Home,
+            launcher_sub: super::subpages::Sub::Home,
+            client_sub: super::subpages::Sub::Home,
+            cli_mem: 0,
+            cli_jvm: String::new(),
+            cli_for: String::new(),
             side: SideMode::Full,
             java: String::new(),
             jvm: String::new(),
@@ -296,6 +308,11 @@ fn draw_sidebar(ui: &mut Ui, cx: &mut Cx, w: f32, h: f32) {
         let resp = if mode == SideMode::Icons { resp.on_hover_text(sec.title()) } else { resp };
         if resp.clicked() {
             cx.st.set.section = *sec;
+            match *sec {
+                Section::Launcher => cx.st.set.launcher_sub = super::subpages::Sub::Home,
+                Section::Client => cx.st.set.client_sub = super::subpages::Sub::Home,
+                _ => {}
+            }
             if *sec == Section::Customize {
                 // clicking Customize always starts at its front page
                 cx.st.set.custom = super::customize_view::Page::Home;
@@ -426,6 +443,14 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         super::customize_view::draw(ui, cx, pw);
         return;
     }
+    if sec == Section::Launcher {
+        super::subpages::draw_launcher(ui, cx, pw);
+        return;
+    }
+    if sec == Section::Client {
+        super::subpages::draw_client(ui, cx, pw);
+        return;
+    }
     page_header(ui, sec.title(), sec.subtitle());
     let mut wipe: Option<&'static str> = None;
     let mut open_account = false;
@@ -473,56 +498,8 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                         "Adds an account menu to the top right of the launcher and the client. It lists every account you have added, and one click switches to it. Press + Add account there to add another. Accounts you already added never have to sign in again.",
                     );
                 });
-                ui.add_space(8.0);
-                panel(ui, pw, false, |ui| {
-                    panel_title(ui, "Java", false);
-                    hint(ui, "Leave empty and Blitz downloads the right Java for each Minecraft version automatically.");
-                    label(ui, "Custom Java path (optional)");
-                    field(ui, &mut s.java, "automatic", pw - 42.0);
-                    label(ui, "Default memory for new instances");
-                    memory_picker(ui, &mut s.mem, pw - 42.0);
-                    label(ui, "Extra Java options for every instance (optional)");
-                    field(ui, &mut s.jvm, "-XX:+UseG1GC", pw - 42.0);
-                });
-                ui.add_space(8.0);
-                panel(ui, pw, false, |ui| {
-                    panel_title(ui, "Game window", false);
-                    hint(ui, "Default size for every instance. An instance's own Options can override it.");
-                    ui.horizontal(|ui| {
-                        let fw = (pw - 42.0 - 14.0) / 2.0;
-                        ui.vertical(|ui| {
-                            label(ui, "Width");
-                            num_field(ui, &mut s.w, "auto", fw);
-                        });
-                        ui.vertical(|ui| {
-                            label(ui, "Height");
-                            num_field(ui, &mut s.h, "auto", fw);
-                        });
-                    });
-                    ui.checkbox(&mut s.full, reg("Start the game in fullscreen", 14.0));
-                });
             }
-            Section::Client => {
-                panel(ui, pw, false, |ui| {
-                    panel_title(ui, "Blitz Client", false);
-                    hint(
-                        ui,
-                        "Client mode swaps the launcher for the in-game Blitz Client. Switch between the two with the Launcher / Client toggle at the top of the main sidebar, or press Ctrl+M.",
-                    );
-                    hint(ui, "There are no client options to change here yet.");
-                });
-            }
-            Section::Launcher => {
-                panel(ui, pw, false, |ui| {
-                    panel_title(ui, "Launcher", false);
-                    ui.checkbox(&mut s.console, reg("Open the game log when I press Play", 14.0));
-                    ui.checkbox(&mut s.auto_play_client, reg("Start the Blitz Client as soon as Blitz opens", 14.0));
-                    hint(
-                        ui,
-                        "Blitz opens in client mode, uses your saved sign-in, downloads the right Java and Minecraft files for this computer (Windows or Linux) if they are missing, and starts the game. You only sign in with Microsoft once, the first time. Press Save to apply.",
-                    );
-                });
-            }
+            Section::Client | Section::Launcher => {}
             Section::Customize => {}
             Section::Developer => {
                 panel(ui, pw, false, |ui| {
