@@ -115,7 +115,7 @@ impl SetState {
             w: String::new(),
             h: String::new(),
             confirm: String::new(),
-            mem: 2048,
+            mem: 0,
             full: false,
             console: false,
             auto_update: true,
@@ -130,7 +130,7 @@ impl SetState {
         self.jvm = st.jvm_args.clone();
         self.w = if st.width > 0 { st.width.to_string() } else { String::new() };
         self.h = if st.height > 0 { st.height.to_string() } else { String::new() };
-        self.mem = if st.default_memory_mb == 0 { 2048 } else { st.default_memory_mb };
+        self.mem = st.default_memory_mb;
         self.full = st.fullscreen;
         self.console = st.console_on_launch;
         self.auto_update = st.auto_update;
@@ -479,12 +479,8 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                     hint(ui, "Leave empty and Blitz downloads the right Java for each Minecraft version automatically.");
                     label(ui, "Custom Java path (optional)");
                     field(ui, &mut s.java, "automatic", pw - 42.0);
-                    ui.horizontal(|ui| {
-                        ui.label(med("Default memory for new instances: ", 14.0));
-                        ui.label(bold(mb_text(s.mem), 14.0));
-                    });
-                    ui.spacing_mut().slider_width = pw - 52.0;
-                    ui.add(egui::Slider::new(&mut s.mem, 1024..=16384).step_by(512.0).show_value(false));
+                    label(ui, "Default memory for new instances");
+                    memory_picker(ui, &mut s.mem, pw - 42.0);
                     label(ui, "Extra Java options for every instance (optional)");
                     field(ui, &mut s.jvm, "-XX:+UseG1GC", pw - 42.0);
                 });

@@ -496,3 +496,89 @@ mod tests {
         assert_eq!(https_host("http://modrinth.com/"), None);
     }
 }
+
+/// How much memory this computer has, in MB (a safe guess if the system will not say).
+pub fn total_ram_mb() -> i64 {
+    static RAM: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *RAM.get_or_init(|| detect_ram_mb().filter(|m| *m >= 512).unwrap_or(16384))
+}
+
+#[cfg(target_os = "linux")]
+fn detect_ram_mb() -> Option<i64> {
+    let t = fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: i64 = t.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_ram_mb() -> Option<i64> {
+    let out = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+    let bytes: i64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(bytes / 1024 / 1024)
+}
+
+#[cfg(windows)]
+fn detect_ram_mb() -> Option<i64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page: u64,
+        avail_page: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_ext_virtual: u64,
+    }
+    extern "system" {
+        fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
+    }
+    let mut m = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page: 0,
+        avail_page: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_ext_virtual: 0,
+    };
+    // SAFETY: the struct has the layout Windows documents and `length` is set.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return None;
+    }
+    Some((m.total_phys / 1024 / 1024) as i64)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn detect_ram_mb() -> Option<i64> {
+    None
+}
+
+/// A memory choice made valid: 0 stays 0 (no limit), anything else is between 512 MB and all of this
+/// computer's memory.
+pub fn clamp_memory(mb: i64) -> i64 {
+    if mb <= 0 {
+        0
+    } else {
+        mb.clamp(512, total_ram_mb().max(512))
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn memory_choices_are_kept_inside_what_the_computer_has() {
+        let total = total_ram_mb();
+        assert!(total >= 512);
+        assert_eq!(clamp_memory(0), 0, "0 is unlimited and stays unlimited");
+        assert_eq!(clamp_memory(-5), 0);
+        assert_eq!(clamp_memory(100), 512, "too small is raised to the smallest custom amount");
+        assert_eq!(clamp_memory(4096.min(total)), 4096.min(total));
+        assert_eq!(clamp_memory(total * 1000), total, "typing far too much is brought back to all of it");
+    }
+}

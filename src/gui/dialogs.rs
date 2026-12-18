@@ -121,7 +121,7 @@ impl CreateState {
 
     pub fn new(h: &Handle, snap: &Snap) -> CreateState {
         let (tx, rx) = channel();
-        let mem = if snap.settings.default_memory_mb == 0 { 2048 } else { snap.settings.default_memory_mb };
+        let mem = snap.settings.default_memory_mb;
         let mut c = CreateState {
             name: String::new(),
             search: String::new(),
@@ -434,12 +434,8 @@ pub fn draw_create(cx: &mut Cx) {
                 }
             });
         }
-        ui.horizontal(|ui| {
-            ui.label(med("Memory: ", 14.0));
-            ui.label(bold(mb_text(c.mem), 14.0));
-        });
-        ui.spacing_mut().slider_width = w - 10.0;
-        ui.add(egui::Slider::new(&mut c.mem, 1024..=16384).step_by(512.0).show_value(false));
+        label(ui, "Memory");
+        memory_picker(ui, &mut c.mem, w);
         if !c.status.is_empty() {
             ui.label(reg(c.status.clone(), 12.5).color(MUTED()));
         }
@@ -524,7 +520,7 @@ impl EditState {
             jvm: i.inst.jvm_args.clone(),
             w: if i.inst.width > 0 { i.inst.width.to_string() } else { String::new() },
             h: if i.inst.height > 0 { i.inst.height.to_string() } else { String::new() },
-            mem: if i.inst.memory_mb == 0 { 2048 } else { i.inst.memory_mb },
+            mem: i.inst.memory_mb,
             full: i.inst.fullscreen,
             rust: i.inst.loader == crate::rustclient::LOADER,
             server: i.inst.server.clone(),
@@ -545,12 +541,8 @@ pub fn draw_edit(cx: &mut Cx) {
         label(ui, "Name");
         field(ui, &mut e.name, "", w);
         clip(&mut e.name, 60);
-        ui.horizontal(|ui| {
-            ui.label(med("Memory: ", 14.0));
-            ui.label(bold(mb_text(e.mem), 14.0));
-        });
-        ui.spacing_mut().slider_width = w - 10.0;
-        ui.add(egui::Slider::new(&mut e.mem, 1024..=16384).step_by(512.0).show_value(false));
+        label(ui, "Memory");
+        memory_picker(ui, &mut e.mem, w);
         if e.rust {
             label(ui, "Server to join");
             field(ui, &mut e.server, "e.g. play.example.com:25565", w);

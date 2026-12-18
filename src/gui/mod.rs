@@ -799,4 +799,40 @@ mod page_tests {
         assert!(!launcher.contains("Check for updates now"), "{}", launcher);
         assert!(launcher.contains("Open the game log"));
     }
+
+    #[test]
+    fn typing_too_much_memory_is_brought_back_to_what_the_computer_has() {
+        let ctx = egui::Context::default();
+        theme::apply_font(&ctx, "default");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut mem: i64 = 1024;
+        assert!(crate::util::total_ram_mb() > 1100);
+        let mut t = 0.0;
+        let mut run = |mem: &mut i64, events: Vec<egui::Event>| {
+            t += 0.1;
+            let input = egui::RawInput { screen_rect: Some(rect), time: Some(t), events, ..Default::default() };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| widgets::memory_picker(ui, mem, 600.0));
+            })
+        };
+        run(&mut mem, vec![]);
+        let out = run(&mut mem, vec![]);
+        let mut all = Vec::new();
+        for s in &out.shapes {
+            collect_text(&s.shape, &mut all);
+        }
+        let shown = all.iter().find(|t| t.ends_with(" GB") && !t.starts_with("of")).cloned().expect("a memory field");
+        let pos = find_text_pos(&out.shapes, &shown).unwrap();
+        let b = egui::PointerButton::Primary;
+        let none = egui::Modifiers::default();
+        run(&mut mem, vec![egui::Event::PointerMoved(pos)]);
+        run(&mut mem, vec![egui::Event::PointerButton { pos, button: b, pressed: true, modifiers: none }]);
+        run(&mut mem, vec![egui::Event::PointerButton { pos, button: b, pressed: false, modifiers: none }]);
+        run(&mut mem, vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }]);
+        run(&mut mem, vec![egui::Event::Text("1000".into())]);
+        run(&mut mem, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: none }]);
+        run(&mut mem, vec![]);
+        run(&mut mem, vec![]);
+        assert_eq!(mem, crate::util::total_ram_mb(), "1000 GB must come back down to all of this computer's memory");
+    }
 }

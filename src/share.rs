@@ -151,7 +151,7 @@ impl App {
             mc_type: if m.mc_type.len() <= 20 { m.mc_type } else { String::new() },
             loader: m.loader,
             loader_version: m.loader_version,
-            memory_mb: if (512..=65536).contains(&m.memory_mb) { m.memory_mb } else { self.settings().default_memory_mb },
+            memory_mb: if m.memory_mb < 0 { self.settings().default_memory_mb } else { util::clamp_memory(m.memory_mb) },
             created: crate::app::now_ms(),
             ..Default::default()
         };

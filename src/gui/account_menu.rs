@@ -110,7 +110,7 @@ pub fn draw_topbar(cx: &mut Cx) {
         return;
     }
     egui::TopBottomPanel::top("account-bar")
-        .exact_height(44.0)
+        .exact_height(66.0)
         .resizable(false)
         .frame(egui::Frame::none().fill(page_fill()).inner_margin(Margin { left: 24.0, right: 28.0, top: 14.0, bottom: 0.0 }))
         .show(cx.ctx, |ui| {

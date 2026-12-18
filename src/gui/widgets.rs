@@ -189,18 +189,6 @@ pub fn progress(ui: &mut Ui, done: usize, total: usize) {
     );
 }
 
-pub fn mb_text(n: i64) -> String {
-    if n >= 1024 {
-        if n % 1024 != 0 {
-            format!("{:.1} GB", n as f64 / 1024.0)
-        } else {
-            format!("{} GB", n / 1024)
-        }
-    } else {
-        format!("{} MB", n)
-    }
-}
-
 pub fn num_short(n: i64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1e6)
@@ -270,4 +258,44 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> bool {
         ui.label(med(text, 14.5));
     });
     flipped
+}
+
+/// Choosing how much memory the game may use: "Unlimited" or a custom amount in GB that can never
+/// be more than this computer has. `mem` is in MB; 0 means unlimited.
+pub fn memory_picker(ui: &mut Ui, mem: &mut i64, width: f32) {
+    let total = crate::util::total_ram_mb();
+    let max_gb = total as f64 / 1024.0;
+    let nice = |gb: f64| {
+        if (gb - gb.round()).abs() < 0.05 {
+            format!("{} GB", gb.round() as i64)
+        } else {
+            format!("{:.1} GB", gb)
+        }
+    };
+    ui.horizontal(|ui| {
+        for (title, custom) in [("Unlimited", false), ("Custom", true)] {
+            let on = (*mem != 0) == custom;
+            let b = egui::Button::new(med(title, 13.5).color(if on { TEXT() } else { MUTED() }))
+                .fill(if on { alpha(VIOLET(), 0.2) } else { overlay(0.04) })
+                .stroke(Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET() } else { LINE() }))
+                .rounding(18.0)
+                .min_size(egui::vec2(0.0, 34.0));
+            if ui.add(b).clicked() && !on {
+                *mem = if custom { (4096).min(total) } else { 0 };
+            }
+        }
+    });
+    if *mem == 0 {
+        hint(ui, &format!("The game may use as much memory as it needs, up to all {} in this computer.", nice(max_gb)));
+        return;
+    }
+    let mut gb = (*mem as f64 / 1024.0).clamp(0.5, max_gb);
+    ui.horizontal(|ui| {
+        // typing a number above what the computer has brings it back down to that amount
+        ui.add(egui::DragValue::new(&mut gb).range(0.5..=max_gb).speed(0.05).max_decimals(1).suffix(" GB"));
+        ui.label(reg(format!("of {} in this computer", nice(max_gb)), 13.0).color(MUTED()));
+    });
+    ui.spacing_mut().slider_width = (width - 10.0).max(80.0);
+    ui.add(egui::Slider::new(&mut gb, 0.5..=max_gb).step_by(0.5).show_value(false));
+    *mem = ((gb * 1024.0).round() as i64).clamp(512, total.max(512));
 }

@@ -584,7 +584,7 @@ impl App {
                     .or_else(|| vers.iter().find(|v| v.stable))
                     .or_else(|| vers.first())
                     .ok_or_else(|| Error::new(format!("Fabric does not have a loader for Minecraft {} yet.", mc)))?;
-                self.create_instance(NAME, &mc, "fabric", &v.id, 0)?
+                self.create_instance(NAME, &mc, "fabric", &v.id, -1)?
             }
         };
         let run = self.run_for(&inst.id);

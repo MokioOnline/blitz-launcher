@@ -675,8 +675,13 @@ impl App {
         vars.insert("path", plan.log_cfg.clone());
         vars.insert("profile_name", inst.name.clone());
 
-        let mem = if inst.memory_mb < 512 { 2048 } else { inst.memory_mb };
-        let mut jvm: Vec<String> = vec![format!("-Xmx{}M", mem), format!("-Xms{}M", mem.min(512))];
+        // 0 means no limit: no -Xmx, and Java may grow into all of the computer's memory as it needs
+        let mem = util::clamp_memory(inst.memory_mb);
+        let mut jvm: Vec<String> = if mem == 0 {
+            vec!["-XX:MaxRAMPercentage=100".to_string()]
+        } else {
+            vec![format!("-Xmx{}M", mem), format!("-Xms{}M", mem.min(512))]
+        };
         if cfg!(target_os = "macos") {
             jvm.push("-XstartOnFirstThread".into());
         }

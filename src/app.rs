@@ -62,7 +62,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             java_path: String::new(),
-            default_memory_mb: 2048,
+            default_memory_mb: 0, // 0: no limit
             jvm_args: String::new(),
             width: 0,
             height: 0,
@@ -273,9 +273,7 @@ impl App {
                 set = s;
             }
         }
-        if set.default_memory_mb < 512 {
-            set.default_memory_mb = 2048;
-        }
+        set.default_memory_mb = util::clamp_memory(set.default_memory_mb);
         let acct = crate::auth::read_account(&root);
         let auth = AuthInner::new(acct, crate::auth::read_saved(&root));
         let root_for_dev = root.clone();
@@ -319,9 +317,7 @@ impl App {
                 )));
             }
         }
-        if req.default_memory_mb < 512 || req.default_memory_mb > 65536 {
-            req.default_memory_mb = 2048;
-        }
+        req.default_memory_mb = util::clamp_memory(req.default_memory_mb);
         req.jvm_args = req.jvm_args.trim().to_string();
         if req.jvm_args.len() > 1000 || req.jvm_args.contains(|c: char| c == '\0' || c == '\r' || c == '\n') {
             return Err(Error::new("Java options must be one line, up to 1000 characters."));
@@ -545,7 +541,8 @@ impl App {
         if name.chars().count() > 60 {
             name = name.chars().take(60).collect();
         }
-        let mem = if (512..=65536).contains(&memory_mb) { memory_mb } else { self.settings().default_memory_mb };
+        // a negative number means "use the default from Settings"; 0 is no limit
+        let mem = if memory_mb < 0 { self.settings().default_memory_mb } else { util::clamp_memory(memory_mb) };
         let inst = Instance {
             id: format!("{}-{}", util::slug(&name), util::rand_hex(2)),
             name,
@@ -606,9 +603,7 @@ impl App {
         if name.is_empty() || name.chars().count() > 60 {
             return Err(Error::new("Give the instance a name (up to 60 characters)."));
         }
-        if !(512..=65536).contains(&memory_mb) {
-            return Err(Error::new("Memory must be between 512 MB and 64 GB."));
-        }
+        let memory_mb = util::clamp_memory(memory_mb);
         let args = jvm_args.trim();
         if args.len() > 1000 || args.contains(|c: char| c == '\0' || c == '\r' || c == '\n') {
             return Err(Error::new("Java options must be one line, up to 1000 characters."));
