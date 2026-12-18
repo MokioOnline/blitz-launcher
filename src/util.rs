@@ -157,6 +157,18 @@ pub fn valid_mod_file(name: &str) -> bool {
     stem.chars().all(|c| c.is_ascii_alphanumeric() || "._+()[] -".contains(c))
 }
 
+/// A texture pack file name: `...\.zip`, simple characters, no path tricks.
+pub fn valid_pack_file(name: &str) -> bool {
+    if !name.to_lowercase().ends_with(".zip") || name.contains("..") {
+        return false;
+    }
+    let stem = &name[..name.len() - 4];
+    if stem.is_empty() || stem.len() > 200 {
+        return false;
+    }
+    stem.chars().all(|c| c.is_ascii_alphanumeric() || "._+()[] -'!&,".contains(c))
+}
+
 /// `^[A-Za-z0-9_]{3,16}$`
 pub fn valid_player_name(s: &str) -> bool {
     (3..=16).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')

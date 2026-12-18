@@ -628,6 +628,7 @@ pub enum ConfirmAction {
     ResetSkin,
     ChangeName(String),
     RemoveMod(String, String),
+    RemovePack(String, String),
     Wipe(String),
     ImportInstance,
 }
@@ -688,6 +689,15 @@ fn run_confirm(cx: &mut Cx, a: ConfirmAction) {
                 h.repaint();
             });
             cx.st.mods.installed_dirty = true;
+        }
+        ConfirmAction::RemovePack(inst, file) => {
+            h.spawn(move |h| {
+                if let Err(e) = h.app.remove_rpack(&inst, &file) {
+                    h.toast(e.to_string(), true);
+                }
+                h.repaint();
+            });
+            cx.st.pack_mods.installed_dirty = true;
         }
         ConfirmAction::ImportInstance => {
             h.spawn(move |h| {

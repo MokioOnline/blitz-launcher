@@ -52,7 +52,19 @@ enum Pick {
     Export,
 }
 
+/// The tabs at the top of the Texture Packs page.
+#[derive(Clone, Copy, PartialEq)]
+pub enum PackTab {
+    /// The packs you paint yourself.
+    Custom,
+    /// Texture packs from Modrinth and CurseForge.
+    Browse,
+    /// What is installed in an instance.
+    Installed,
+}
+
 pub struct PacksState {
+    pub tab: PackTab,
     loaded: bool,
     packs: Vec<PackInfo>,
     sel: Option<String>,
@@ -72,8 +84,14 @@ pub struct PacksState {
 }
 
 impl PacksState {
+    /// Whether the page is showing the Browse or Installed tab (no pack open in the studio).
+    pub fn on_browser_tab(&self) -> bool {
+        self.sel.is_none() && self.tab != PackTab::Custom
+    }
+
     pub fn new() -> PacksState {
         PacksState {
+            tab: PackTab::Custom,
             loaded: false,
             packs: Vec::new(),
             sel: None,
@@ -263,7 +281,7 @@ fn open_texture(cx: &mut Cx, pack: &PackInfo, rel: &str, narrow: bool) {
 /* Page entry                                                           */
 /* ------------------------------------------------------------------ */
 
-pub fn draw_packs(ui: &mut Ui, cx: &mut Cx) {
+pub fn draw_packs(ui: &mut Ui, cx: &mut Cx, icons: &crate::gui::images::ImageCache) {
     if !cx.st.packs.loaded {
         refresh(cx);
     }
@@ -277,7 +295,7 @@ pub fn draw_packs(ui: &mut Ui, cx: &mut Cx) {
         None => {
             cx.st.packs.sel = None;
             cx.st.packs.studio = None;
-            draw_list(ui, cx);
+            draw_list(ui, cx, icons);
         }
     }
     draw_dialogs(cx);
@@ -287,12 +305,25 @@ pub fn draw_packs(ui: &mut Ui, cx: &mut Cx) {
 /* Pack list                                                            */
 /* ------------------------------------------------------------------ */
 
-fn draw_list(ui: &mut Ui, cx: &mut Cx) {
+fn draw_list(ui: &mut Ui, cx: &mut Cx, icons: &crate::gui::images::ImageCache) {
     let mut open: Option<String> = None;
     let mut create = false;
     egui::ScrollArea::vertical().id_salt("pk-list").auto_shrink([false, false]).show(ui, |ui| {
         centered(ui, 1040.0, |ui, w| {
             page_header(ui, "Texture Packs", "Change how Minecraft looks. Start from any vanilla texture, paint it, and use it in your game.");
+            tab_bar(ui, &mut cx.st.packs.tab);
+            ui.add_space(6.0);
+            match cx.st.packs.tab {
+                PackTab::Custom => {}
+                PackTab::Browse => {
+                    crate::gui::mods_view::draw_pack_tab(ui, cx, icons, false);
+                    return;
+                }
+                PackTab::Installed => {
+                    crate::gui::mods_view::draw_pack_tab(ui, cx, icons, true);
+                    return;
+                }
+            }
             if cx.st.packs.packs.is_empty() {
                 welcome_card(ui, &mut create);
                 return;
@@ -352,6 +383,35 @@ fn draw_list(ui: &mut Ui, cx: &mut Cx) {
     if let Some(id) = open {
         open_pack(cx, &id);
     }
+}
+
+/// Custom | Browse | Installed, centred under the page description.
+fn tab_bar(ui: &mut Ui, cur: &mut PackTab) {
+    let tabs = [(PackTab::Custom, "Custom"), (PackTab::Browse, "Browse"), (PackTab::Installed, "Installed")];
+    let (w, gap) = (130.0, 8.0);
+    let total = w * 3.0 + gap * 2.0;
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+        ui.spacing_mut().item_spacing.x = gap;
+        for (tab, label) in tabs {
+            let on = *cur == tab;
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+            let p = ui.painter();
+            let (fill, edge, text) = if on {
+                (VIOLET(), primary_edge(), ON_PRIMARY())
+            } else if resp.hovered() {
+                (overlay(0.09), line_hot(), TEXT())
+            } else {
+                (overlay(0.04), LINE(), MUTED())
+            };
+            p.rect_filled(r, 14.0, fill);
+            p.rect_stroke(r, 14.0, Stroke::new(1.0_f32, edge));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, label, font_bold(14.0), text);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *cur = tab;
+            }
+        }
+    });
 }
 
 fn welcome_card(ui: &mut Ui, create: &mut bool) {

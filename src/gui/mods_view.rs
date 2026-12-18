@@ -20,7 +20,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::{Cx, View};
 use crate::app::InstView;
-use crate::mods::{Hit, ModEntry, SearchParams, CATEGORIES, CF_SORTS, SORTS};
+use crate::mods::{Hit, ModEntry, SearchParams, CATEGORIES, CF_SORTS, PACK_CATEGORIES, SORTS};
 use crate::util::{self, Result};
 
 /// How many results a search call returns (both Modrinth and CurseForge are asked for 20).
@@ -58,6 +58,8 @@ enum Tab {
 }
 
 pub struct ModsState {
+    /// This browser is for texture packs (not mods).
+    pub pack: bool,
     pub target: String,
     tab: Tab,
     q: String,
@@ -109,9 +111,17 @@ impl ModsState {
         true
     }
 
+    /// The browser of the Texture Packs page.
+    pub fn for_packs() -> ModsState {
+        let mut m = ModsState::new();
+        m.pack = true;
+        m
+    }
+
     pub fn new() -> ModsState {
         let (tx, rx) = channel();
         ModsState {
+            pack: false,
             target: String::new(),
             tab: Tab::Browse,
             q: String::new(),
@@ -140,11 +150,12 @@ impl ModsState {
     }
 }
 
-fn modable(cx: &Cx) -> Vec<InstView> {
+fn modable(cx: &Cx, pack: bool) -> Vec<InstView> {
     cx.snap
         .instances
         .iter()
-        .filter(|i| crate::mods::is_modded(&i.inst.loader))
+        // mods need a mod loader; texture packs work in every instance
+        .filter(|i| if pack { i.inst.loader != crate::rustclient::LOADER } else { crate::mods::is_modded(&i.inst.loader) })
         .cloned()
         .collect()
 }
@@ -153,7 +164,7 @@ pub fn open_mods(cx: &mut Cx, id: Option<String>) {
     if let Some(id) = id {
         cx.st.mods.target = id;
     }
-    let ok = modable(cx).iter().any(|i| i.inst.id == cx.st.mods.target);
+    let ok = modable(cx, false).iter().any(|i| i.inst.id == cx.st.mods.target);
     if !ok {
         cx.st.mods.target.clear();
     }
@@ -174,8 +185,9 @@ fn load_installed(h: &Handle, m: &mut ModsState) {
         return;
     }
     let tx = m.tx.clone();
+    let pack = m.pack;
     h.spawn(move |h| {
-        let res = h.app.list_mods(&t);
+        let res = if pack { h.app.list_rpacks(&t) } else { h.app.list_mods(&t) };
         let _ = tx.send(Msg::Installed(t, res));
         h.repaint();
     });
@@ -199,17 +211,19 @@ fn search(h: &Handle, m: &mut ModsState, dir: Dir) {
     m.err.clear();
     m.last_q = m.q.clone();
     let curseforge = m.cf;
+    let pack = m.pack;
+    let cats: &[(&str, &str)] = if pack { &PACK_CATEGORIES } else { &CATEGORIES };
     let (q, index, category, compat, target) = (
         m.q.trim().to_string(),
         (if curseforge { CF_SORTS[m.index].0 } else { SORTS[m.index].0 }).to_string(),
-        if curseforge { String::new() } else { CATEGORIES[m.cat].0.to_string() },
+        if curseforge { String::new() } else { cats[m.cat].0.to_string() },
         m.compat,
         m.target.clone(),
     );
     let tx = m.tx.clone();
     h.spawn(move |h| {
         let instance = if target.is_empty() { None } else { h.app.load_instance(&target).ok() };
-        let p = SearchParams { query: q, instance, compat, index, offset, category, curseforge };
+        let p = SearchParams { query: q, instance, compat, index, offset, category, curseforge, pack };
         let res = h.app.search_mods(&p);
         let _ = tx.send(Msg::Search(tok, dir, res));
         h.repaint();
@@ -218,9 +232,9 @@ fn search(h: &Handle, m: &mut ModsState, dir: Dir) {
 
 fn install(h: &Handle, m: &mut ModsState, hit: &Hit) {
     m.busy.insert(hit.id.clone());
-    let (t, pid, title, tx) = (m.target.clone(), hit.id.clone(), hit.title.clone(), m.tx.clone());
+    let (t, pid, title, tx, pack) = (m.target.clone(), hit.id.clone(), hit.title.clone(), m.tx.clone(), m.pack);
     h.spawn(move |h| {
-        let res = h.app.install_mod(&t, &pid);
+        let res = if pack { h.app.install_rpack(&t, &pid) } else { h.app.install_mod(&t, &pid) };
         match &res {
             Ok(added) => {
                 let mut msg = format!("Installed {}", title);
@@ -233,7 +247,7 @@ fn install(h: &Handle, m: &mut ModsState, hit: &Hit) {
             Err(e) => h.toast(e.to_string(), true),
         }
         let _ = tx.send(Msg::Install(t.clone(), pid, res));
-        let list = h.app.list_mods(&t);
+        let list = if pack { h.app.list_rpacks(&t) } else { h.app.list_mods(&t) };
         let _ = tx.send(Msg::Installed(t, list));
         h.repaint();
     });
@@ -261,6 +275,33 @@ pub fn add_jars(h: &Handle, target: &str, paths: Vec<PathBuf>) {
         }
         if ok > 0 {
             h.toast(format!("Added {} mod{}.", ok, if ok == 1 { "" } else { "s" }), false);
+        }
+        h.repaint();
+    });
+}
+
+/// Copy .zip texture packs (picked or dropped) into the selected instance.
+pub fn add_packs(h: &Handle, target: &str, paths: Vec<PathBuf>) {
+    if target.is_empty() {
+        h.toast("Pick an instance first.", true);
+        return;
+    }
+    let t = target.to_string();
+    h.spawn(move |h| {
+        let mut ok = 0;
+        for p in paths {
+            let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if !name.to_lowercase().ends_with(".zip") {
+                h.toast(format!("{} is not a .zip file.", name), true);
+                continue;
+            }
+            match h.app.add_rpack_file(&t, &p) {
+                Ok(_) => ok += 1,
+                Err(e) => h.toast(format!("{}: {}", name, e), true),
+            }
+        }
+        if ok > 0 {
+            h.toast(format!("Added {} texture pack{}.", ok, if ok == 1 { "" } else { "s" }), false);
         }
         h.repaint();
     });
@@ -331,9 +372,10 @@ fn poll(cx: &mut Cx) {
         m.installed_dirty = false;
         let t = m.target.clone();
         let tx = m.tx.clone();
+        let pack = m.pack;
         cx.h.spawn(move |h| {
             std::thread::sleep(Duration::from_millis(400));
-            let res = h.app.list_mods(&t);
+            let res = if pack { h.app.list_rpacks(&t) } else { h.app.list_mods(&t) };
             let _ = tx.send(Msg::Installed(t, res));
             h.repaint();
         });
@@ -341,7 +383,31 @@ fn poll(cx: &mut Cx) {
 }
 
 pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
+    draw_browser(ui, cx, icons, false);
+}
+
+/// The Browse and Installed tabs of the Texture Packs page: the same browser as for mods, filled with
+/// texture packs. It borrows the mod browser's code by swapping in its own state for the frame.
+pub fn draw_pack_tab(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, installed: bool) {
+    std::mem::swap(&mut cx.st.mods, &mut cx.st.pack_mods);
+    if !cx.st.mods.active {
+        let ok = modable(cx, true).iter().any(|i| i.inst.id == cx.st.mods.target);
+        if !ok {
+            cx.st.mods.target.clear();
+        }
+        cx.st.mods.active = true;
+        load_installed(cx.h, &mut cx.st.mods);
+        search(cx.h, &mut cx.st.mods, Dir::Reset);
+    }
+    cx.st.mods.tab = if installed { Tab::Installed } else { Tab::Browse };
+    draw_browser(ui, cx, icons, true);
+    std::mem::swap(&mut cx.st.mods, &mut cx.st.pack_mods);
+}
+
+fn draw_browser(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, embedded: bool) {
     cx.st.mods.active = true;
+    let pack = cx.st.mods.pack;
+    let nouns = if pack { "texture packs" } else { "mods" };
     poll(cx);
     if cx.st.mods.trimmed {
         // results were let go: let go of their icons too (the installed list's icons stay)
@@ -352,10 +418,12 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     }
     let h = cx.h;
     let w = ui.available_width();
-    let mods = modable(cx);
+    let mods = modable(cx, pack);
     let mut new_target: Option<String> = None;
     let mut pick_jar = false;
-    page_header(ui, "Mods", "Browse Modrinth and CurseForge and install straight into an instance.");
+    if !embedded {
+        page_header(ui, "Mods", "Browse Modrinth and CurseForge and install straight into an instance.");
+    }
     ui.horizontal(|ui| {
         ui.label(reg("Instance", 14.0).color(MUTED()));
         let cur = mods
@@ -375,7 +443,7 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if btn(ui, "Add .jar file", Kind::Ghost, true, egui::vec2(138.0, 40.0)).clicked() {
+            if btn(ui, if pack { "Add .zip file" } else { "Add .jar file" }, Kind::Ghost, true, egui::vec2(138.0, 40.0)).clicked() {
                 pick_jar = true;
             }
         });
@@ -388,15 +456,21 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     if pick_jar {
         let t = cx.st.mods.target.clone();
         h.spawn(move |h| {
-            if let Some(files) = rfd::FileDialog::new().set_title("Add mods").add_filter("Mods", &["jar"]).pick_files() {
+            if pack {
+                if let Some(files) = rfd::FileDialog::new().set_title("Add texture packs").add_filter("Texture packs", &["zip"]).pick_files() {
+                    add_packs(&h, &t, files);
+                }
+            } else if let Some(files) = rfd::FileDialog::new().set_title("Add mods").add_filter("Mods", &["jar"]).pick_files() {
                 add_jars(&h, &t, files);
             }
         });
     }
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut cx.st.mods.tab, Tab::Browse, med("Browse", 14.0));
-        ui.selectable_value(&mut cx.st.mods.tab, Tab::Installed, med("Installed", 14.0));
-    });
+    if !embedded {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut cx.st.mods.tab, Tab::Browse, med("Browse", 14.0));
+            ui.selectable_value(&mut cx.st.mods.tab, Tab::Installed, med("Installed", 14.0));
+        });
+    }
     if cx.st.mods.tab == Tab::Installed {
         draw_installed(ui, cx, icons, w);
         return;
@@ -418,7 +492,7 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
         });
         ui.horizontal(|ui| {
             let qw = (w - 190.0 - 170.0 - 150.0 - 30.0).max(160.0);
-            field(ui, &mut m.q, if m.cf { "Search all CurseForge mods…" } else { "Search all Modrinth mods…" }, qw);
+            field(ui, &mut m.q, &format!("Search all {} {}…", if m.cf { "CurseForge" } else { "Modrinth" }, nouns), qw);
             let old = m.index;
             let sorts: &[(&str, &str)] = if m.cf { &CF_SORTS } else { &SORTS };
             egui::ComboBox::from_id_salt("m-index").width(150.0).selected_text(reg(sorts[m.index].1, 14.0)).show_ui(ui, |ui| {
@@ -432,8 +506,9 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
             if !m.cf {
                 // (CurseForge has its own categories; only Modrinth's are offered here)
                 let oldc = m.cat;
-                egui::ComboBox::from_id_salt("m-cat").width(170.0).selected_text(reg(CATEGORIES[m.cat].1, 14.0)).show_ui(ui, |ui| {
-                    for (k, s) in CATEGORIES.iter().enumerate() {
+                let cats: &[(&str, &str)] = if pack { &PACK_CATEGORIES } else { &CATEGORIES };
+                egui::ComboBox::from_id_salt("m-cat").width(170.0).selected_text(reg(cats[m.cat].1, 14.0)).show_ui(ui, |ui| {
+                    for (k, s) in cats.iter().enumerate() {
                         ui.selectable_value(&mut m.cat, k, s.1);
                     }
                 });
@@ -468,13 +543,13 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     let m = &cx.st.mods;
     let shown_total = m.total.min(MAX_RESULTS);
     let (count, col) = if m.total > 0 {
-        (format!("{} mods found", num_commas(m.total)), MUTED())
+        (format!("{} {} found", num_commas(m.total), nouns), MUTED())
     } else if m.loading {
         ("Searching…".to_string(), MUTED())
     } else if !m.err.is_empty() {
         (m.err.clone(), DANGER())
     } else {
-        ("No mods found".to_string(), MUTED())
+        (format!("No {} found", nouns), MUTED())
     };
     ui.label(reg(count, 12.5).color(col));
 
@@ -525,7 +600,10 @@ pub fn draw_mods(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache) {
     egui::Frame::none().stroke(Stroke::new(1.0_f32, DIALOG_LINE())).rounding(14.0).inner_margin(Margin::same(28.0)).show(ui, |ui| {
         ui.set_width(w - 58.0);
         ui.vertical_centered(|ui| {
-            ui.label(reg("Downloaded a .jar somewhere else? Drop it here to add it to the selected instance", 14.0).color(MUTED()));
+            ui.label(
+                reg(if pack { "Downloaded a .zip somewhere else? Drop it here to add it to the selected instance" } else { "Downloaded a .jar somewhere else? Drop it here to add it to the selected instance" }, 14.0)
+                    .color(MUTED()),
+            );
         });
     });
     if m.loading || want_next || want_prev {
@@ -571,7 +649,7 @@ fn hit_row(
     to_open: &mut Option<String>,
 ) {
     egui::Frame::none()
-        .fill(rgba(0x121127, 0.85))
+        .fill(alpha(PANEL(), 0.85))
         .rounding(16.0)
         .stroke(Stroke::new(1.0_f32, LINE()))
         .inner_margin(Margin::same(16.0))
@@ -644,20 +722,30 @@ fn draw_icon(ui: &mut Ui, icons: &ImageCache, url: &str, load: bool) {
 
 fn draw_installed(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, w: f32) {
     let m = &cx.st.mods;
+    let pack = m.pack;
     if m.target.is_empty() {
-        ui.label(reg("Pick a modded instance above to see its mods.", 12.5).color(MUTED()));
+        let t = if pack { "Pick an instance above to see its texture packs." } else { "Pick a modded instance above to see its mods." };
+        ui.label(reg(t, 12.5).color(MUTED()));
         return;
     }
     if m.installed.is_empty() {
-        ui.label(reg("No mods installed yet. Use Browse to add some, or “Add .jar file”.", 12.5).color(MUTED()));
+        let t = if pack {
+            "No texture packs installed yet. Use Browse to add some, or “Add .zip file”."
+        } else {
+            "No mods installed yet. Use Browse to add some, or “Add .jar file”."
+        };
+        ui.label(reg(t, 12.5).color(MUTED()));
         return;
+    }
+    if pack {
+        ui.label(reg("Turn a pack on inside Minecraft: Options → Resource Packs.", 12.5).color(MUTED()));
     }
     let target = m.target.clone();
     let list: Vec<ModEntry> = m.installed.clone();
     let mut remove: Option<ModEntry> = None;
     for e in list.iter() {
         egui::Frame::none()
-            .fill(rgba(0x121127, 0.85))
+            .fill(alpha(PANEL(), 0.85))
             .rounding(16.0)
             .stroke(Stroke::new(1.0_f32, LINE()))
             .inner_margin(Margin::same(16.0))
@@ -695,11 +783,11 @@ fn draw_installed(ui: &mut Ui, cx: &mut Cx, icons: &ImageCache, w: f32) {
     }
     if let Some(e) = remove {
         cx.st.confirm = Some(ConfirmDlg {
-            title: "Remove mod".into(),
+            title: if pack { "Remove texture pack".into() } else { "Remove mod".into() },
             msg: format!("Remove {}?", e.title),
             ok: "Remove".into(),
             danger: true,
-            action: ConfirmAction::RemoveMod(target, e.file),
+            action: if pack { ConfirmAction::RemovePack(target, e.file) } else { ConfirmAction::RemoveMod(target, e.file) },
         });
     }
     let _ = HashMap::<u8, u8>::new();

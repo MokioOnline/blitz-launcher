@@ -79,6 +79,8 @@ pub struct UiState {
     pub mods: mods_view::ModsState,
     pub acct: account::AcctState,
     pub packs: packs_view::PacksState,
+    /// The browser on the Texture Packs page (Browse and Installed tabs).
+    pub pack_mods: mods_view::ModsState,
     pub set: settings_view::SetState,
     pub menu: account_menu::MenuState,
     pub look: appearance_view::Look,
@@ -129,6 +131,7 @@ impl BlitzApp {
             mods: mods_view::ModsState::new(),
             acct: account::AcctState::new(),
             packs: packs_view::PacksState::new(),
+            pack_mods: mods_view::ModsState::for_packs(),
             set: settings_view::SetState::new(),
             menu: account_menu::MenuState::new(),
             look: appearance_view::Look::new(app.root.clone(), look),
@@ -166,6 +169,9 @@ impl eframe::App for BlitzApp {
         let snap = self.h.snapshot();
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() && self.st.view == View::Packs && self.st.packs.on_browser_tab() && snap.auth.signed_in {
+            mods_view::add_packs(&self.h, &self.st.pack_mods.target, dropped.clone());
+        }
         if !dropped.is_empty() && self.st.view == View::Mods && snap.auth.signed_in {
             mods_view::add_jars(&self.h, &self.st.mods.target, dropped);
         }
@@ -192,6 +198,10 @@ impl eframe::App for BlitzApp {
         }
         // leaving the mod browser frees its results and icons (coming back searches afresh)
         if self.st.view != View::Mods && self.st.mods.unload() {
+            self.icons.clear();
+        }
+        // the same for the texture pack browser (it only stays loaded on its Browse and Installed tabs)
+        if (self.st.view != View::Packs || !self.st.packs.on_browser_tab()) && self.st.pack_mods.unload() {
             self.icons.clear();
         }
         draw_toasts(ctx, &self.h);
@@ -605,7 +615,7 @@ fn draw_shell(cx: &mut Cx, icons: &ImageCache) {
         .show(ctx, |ui| match cx.st.view {
             View::Console => library::draw_console(ui, cx),
             // the packs page manages its own scrolling and panels
-            View::Packs => packs_view::draw_packs(ui, cx),
+            View::Packs => packs_view::draw_packs(ui, cx, icons),
             // so does the developer page (it has a project list and a workspace)
             View::Dev => dev_view::draw_dev(ui, cx),
             // the settings page has its own sidebar and scrolls its content itself
@@ -834,5 +844,50 @@ mod page_tests {
         run(&mut mem, vec![]);
         run(&mut mem, vec![]);
         assert_eq!(mem, crate::util::total_ram_mb(), "1000 GB must come back down to all of this computer's memory");
+    }
+
+    fn packs_page_text(tab: packs_view::PackTab) -> String {
+        let root = std::env::temp_dir().join(format!("blitz-packs-page-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let ctx = egui::Context::default();
+        let mut b = BlitzApp::build(&ctx, app, false);
+        b.st.view = View::Packs;
+        b.st.packs.tab = tab;
+        let mut texts = Vec::new();
+        for frame in 0..4 {
+            let snap = b.h.snapshot();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0))),
+                time: Some(frame as f64 * 0.1),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                let mut cx = Cx { h: &b.h, snap: &snap, st: &mut b.st, img: &b.img, ctx };
+                egui::CentralPanel::default().show(ctx, |ui| packs_view::draw_packs(ui, &mut cx, &b.icons));
+            });
+            texts.clear();
+            for s in &out.shapes {
+                collect_text(&s.shape, &mut texts);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        texts.join(" | ")
+    }
+
+    #[test]
+    fn the_texture_packs_page_has_custom_browse_and_installed_tabs() {
+        let custom = packs_page_text(packs_view::PackTab::Custom);
+        for want in ["Texture Packs", "Custom", "Browse", "Installed", "Make your first texture pack"] {
+            assert!(custom.contains(want), "missing {:?} in {}", want, custom);
+        }
+        let browse = packs_page_text(packs_view::PackTab::Browse);
+        for want in ["Custom", "Browse", "Installed", "Instance", "Add .zip file", "Search all Modrinth texture packs", "Only compatible"] {
+            assert!(browse.contains(want), "missing {:?} in {}", want, browse);
+        }
+        assert!(!browse.contains("Make your first texture pack"), "the custom page is only on the Custom tab");
+        assert!(!browse.contains("Add .jar file"), "no mod wording on the texture pack browser");
+        let installed = packs_page_text(packs_view::PackTab::Installed);
+        assert!(installed.contains("Pick an instance above to see its texture packs."), "{}", installed);
     }
 }
