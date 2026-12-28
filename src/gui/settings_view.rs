@@ -96,6 +96,9 @@ pub struct SetState {
     pub cli_mem: i64,
     pub cli_jvm: String,
     pub cli_for: String,
+    pub cli_w: String,
+    pub cli_h: String,
+    pub cli_full: bool,
     pub side: SideMode,
     pub java: String,
     pub jvm: String,
@@ -105,6 +108,8 @@ pub struct SetState {
     pub mem: i64,
     pub full: bool,
     pub console: bool,
+    /// The Blitz Client's own "open the game log" switch (never shared with `console`).
+    pub client_console: bool,
     pub auto_update: bool,
     pub developer: bool,
     pub multi_account: bool,
@@ -121,6 +126,9 @@ impl SetState {
             cli_mem: 0,
             cli_jvm: String::new(),
             cli_for: String::new(),
+            cli_w: String::new(),
+            cli_h: String::new(),
+            cli_full: false,
             side: SideMode::Full,
             java: String::new(),
             jvm: String::new(),
@@ -130,6 +138,7 @@ impl SetState {
             mem: 0,
             full: false,
             console: false,
+            client_console: false,
             auto_update: true,
             developer: false,
             multi_account: false,
@@ -145,6 +154,7 @@ impl SetState {
         self.mem = st.default_memory_mb;
         self.full = st.fullscreen;
         self.console = st.console_on_launch;
+        self.client_console = st.client_console_on_launch;
         self.auto_update = st.auto_update;
         self.developer = st.developer;
         self.multi_account = st.multi_account;
@@ -359,19 +369,27 @@ fn save_button(ctx: &egui::Context) -> bool {
     let mut clicked = false;
     egui::Area::new(Id::new("settings_save"))
         .order(Order::Middle)
-        .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-28.0, -24.0))
+        .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-44.0, -30.0))
         .show(ctx, |ui| {
-            egui::Frame::none()
-                .rounding(12.0)
-                .shadow(egui::Shadow {
-                    offset: egui::vec2(0.0, 6.0),
-                    blur: 18.0,
-                    spread: 0.0,
-                    color: egui::Color32::from_black_alpha(140),
-                })
-                .show(ui, |ui| {
-                    clicked = btn(ui, "Save settings", Kind::Primary, true, egui::vec2(170.0, 46.0)).clicked();
-                });
+            let size = egui::vec2(184.0, 50.0);
+            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+            let resp = ui.interact(r, Id::new("settings_save_btn"), Sense::click());
+            let (hot, down) = (resp.hovered(), resp.is_pointer_button_down_on());
+            // a soft glow under the button that grows a little when the pointer is on it
+            let lift = if down { 0.0 } else if hot { 10.0 } else { 6.0 };
+            let rounding = 16.0;
+            let glow = egui::Shadow { offset: egui::vec2(0.0, lift), blur: 22.0, spread: 0.0, color: alpha(VIOLET(), if hot { 0.55 } else { 0.38 }) };
+            let p = ui.painter();
+            p.add(glow.as_shape(r, rounding));
+            let body = if down { lerp(VIOLET(), egui::Color32::BLACK, 0.18) } else if hot { lerp(VIOLET(), egui::Color32::WHITE, 0.12) } else { VIOLET() };
+            p.rect_filled(r, rounding, body);
+            // a light sheen over the top half and a fine edge make it look raised
+            let top = Rect::from_min_max(r.min, egui::pos2(r.right(), r.center().y));
+            p.rect_filled(top, egui::Rounding { nw: rounding, ne: rounding, sw: 0.0, se: 0.0 }, lerp(body, egui::Color32::WHITE, 0.10));
+            p.rect_stroke(r, rounding, Stroke::new(1.0_f32, primary_edge()));
+            // the words sit exactly in the middle of the button
+            p.text(r.center(), Align2::CENTER_CENTER, "Save settings", font_bold(15.5), ON_PRIMARY());
+            clicked = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         });
     clicked
 }
@@ -387,6 +405,7 @@ fn save_settings(cx: &mut Cx) {
     req.height = s.h.parse().unwrap_or(0);
     req.fullscreen = s.full;
     req.console_on_launch = s.console;
+    req.client_console_on_launch = s.client_console;
     req.auto_update = s.auto_update;
     req.developer = s.developer;
     req.multi_account = s.multi_account;
@@ -496,6 +515,23 @@ fn draw_section(ui: &mut Ui, cx: &mut Cx, pw: f32) {
                     hint(
                         ui,
                         "Adds an account menu to the top right of the launcher and the client. It lists every account you have added, and one click switches to it. Press + Add account there to add another. Accounts you already added never have to sign in again.",
+                    );
+                });
+                ui.add_space(8.0);
+                panel(ui, pw, false, |ui| {
+                    panel_title(ui, "Start with this device", false);
+                    if switch(ui, &mut s.auto_play_client, "Start the Blitz Client when this device turns on") {
+                        // applies at once, no need to press Save
+                        let mut req = cx.snap.settings.clone();
+                        req.auto_play_client = s.auto_play_client;
+                        cx.h.spawn(move |h| {
+                            h.report(h.app.update_settings(req), "Saved");
+                            h.refresh();
+                        });
+                    }
+                    hint(
+                        ui,
+                        "When you log in to this computer, Blitz starts by itself, uses your saved sign-in and starts the Blitz Client. The files it needs are downloaded the first time. You only sign in with Microsoft once.",
                     );
                 });
             }

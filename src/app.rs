@@ -44,6 +44,9 @@ pub struct Settings {
     pub fullscreen: bool,
     #[serde(rename = "consoleOnLaunch", skip_serializing_if = "util::is_false")]
     pub console_on_launch: bool,
+    /// The same for the Blitz Client (its own switch: the Launcher's and the Client's settings are never shared).
+    #[serde(rename = "clientConsoleOnLaunch", skip_serializing_if = "util::is_false")]
+    pub client_console_on_launch: bool,
     /// Download new Blitz releases from GitHub by itself.
     #[serde(rename = "autoUpdate", skip_serializing_if = "util::is_true")]
     pub auto_update: bool,
@@ -53,7 +56,7 @@ pub struct Settings {
     /// Keep several Minecraft accounts and switch between them from the top-right menu.
     #[serde(rename = "multiAccount", skip_serializing_if = "util::is_false")]
     pub multi_account: bool,
-    /// When Blitz opens, go to client mode and start the Blitz Client as soon as the sign-in is accepted.
+    /// Start Blitz and the Blitz Client when the computer starts (a login item that runs `--play-client`).
     #[serde(rename = "autoPlayClient", skip_serializing_if = "util::is_false")]
     pub auto_play_client: bool,
 }
@@ -68,6 +71,7 @@ impl Default for Settings {
             height: 0,
             fullscreen: false,
             console_on_launch: false,
+            client_console_on_launch: false,
             auto_update: true,
             developer: false,
             multi_account: false,
@@ -326,6 +330,9 @@ impl App {
             && (req.width < 320 || req.width > 16384 || req.height < 240 || req.height > 16384)
         {
             return Err(Error::new("Window size must be at least 320×240 (leave both empty for the game's default)."));
+        }
+        if req.auto_play_client != self.settings().auto_play_client {
+            crate::autostart::set(req.auto_play_client)?;
         }
         self.save_settings(req.clone())?;
         Ok(req)
@@ -672,6 +679,8 @@ impl App {
         if let Some(parent) = self.root.parent() {
             let _ = fs::remove_dir_all(parent.join("CubbyLauncher")); // data from before the rename
         }
+        // never leave Blitz starting with the computer after its data is gone
+        let _ = crate::autostart::set(false);
         let _ = fs::remove_dir_all(&self.root);
         if remove_app {
             if let Ok(exe) = std::env::current_exe() {
@@ -680,5 +689,33 @@ impl App {
         }
         let _ = fs::remove_dir_all(&self.root);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn the_launcher_and_the_client_have_separate_game_log_settings() {
+        let root = std::env::temp_dir().join(format!("blitz-settings-sep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let fresh = app.settings();
+        assert!(!fresh.console_on_launch && !fresh.client_console_on_launch, "both are off by default");
+        assert!(!fresh.auto_play_client, "starting with the device is off by default");
+        // turning one on leaves the other alone, and both survive a restart
+        let mut req = fresh.clone();
+        req.console_on_launch = true;
+        app.update_settings(req).unwrap();
+        let s = app.settings();
+        assert!(s.console_on_launch && !s.client_console_on_launch);
+        let mut req = s.clone();
+        req.console_on_launch = false;
+        req.client_console_on_launch = true;
+        app.update_settings(req).unwrap();
+        let again = App::new(root.clone()).settings();
+        assert!(!again.console_on_launch && again.client_console_on_launch);
+        let _ = fs::remove_dir_all(&root);
     }
 }

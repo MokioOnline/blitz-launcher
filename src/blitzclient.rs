@@ -270,7 +270,70 @@ fn merge(remote: &[Remote], local: Vec<Want>) -> Vec<Want> {
     for l in local {
         by.insert(l.name.clone(), l);
     }
-    by.into_values().collect()
+    // a Blitz Loader jar in the folder is the game's loader, never a mod
+    by.into_values().filter(|w| !is_loader_file(&w.name)).collect()
+}
+
+/* ------------------------------------------------------------------ */
+/* The Blitz Loader                                                    */
+/* ------------------------------------------------------------------ */
+
+/// `blitz-loader-0.20.1.jar` in the client-mods folder (GitHub or this computer) is a build of the
+/// Blitz Loader (Fabric Loader plus Blitz) for Fabric Loader 0.20.1. The Blitz Client runs on it
+/// instead of stock Fabric Loader.
+pub const LOADER_PREFIX: &str = "blitz-loader-";
+
+/// `blitz-loader-0.20.1.jar` is the loader of Fabric Loader 0.20.1.
+pub fn loader_version_of(name: &str) -> Option<String> {
+    let v = name.strip_prefix(LOADER_PREFIX)?.strip_suffix(".jar")?;
+    let ok = !v.is_empty()
+        && v.len() <= 32
+        && v.chars().next().map_or(false, |c| c.is_ascii_digit())
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-' | '_'));
+    ok.then(|| v.to_string())
+}
+
+fn is_loader_file(name: &str) -> bool {
+    name.starts_with(LOADER_PREFIX)
+}
+
+/// Compare dotted version numbers: 0.20.1 is newer than 0.9.3.
+fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let nums = |s: &str| -> Vec<u64> { s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse().unwrap_or(0)).collect() };
+    nums(a).cmp(&nums(b))
+}
+
+/// The loader jar to use: from both folders (the one on this computer wins over GitHub's with the
+/// same name); when there are several, the newest version.
+fn loader_want(remote: &[Remote], local: Vec<Want>) -> Option<Want> {
+    let mut by: BTreeMap<String, Want> = BTreeMap::new();
+    for r in remote {
+        if loader_version_of(&r.name).is_some() {
+            by.insert(r.name.clone(), Want { name: r.name.clone(), sha: r.sha.clone(), source: Source::Remote(r.url.clone()) });
+        }
+    }
+    for l in local {
+        if loader_version_of(&l.name).is_some() {
+            by.insert(l.name.clone(), l);
+        }
+    }
+    by.into_values().max_by(|a, b| cmp_versions(&loader_version_of(&a.name).unwrap_or_default(), &loader_version_of(&b.name).unwrap_or_default()))
+}
+
+/// Only a real Blitz Loader is used: a Fabric Loader jar that has the Blitz classes in it.
+fn valid_loader_jar(bytes: &[u8]) -> bool {
+    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return false };
+    z.by_name("net/fabricmc/loader/impl/launch/knot/KnotClient.class").is_ok() && z.by_name("net/fabricmc/loader/impl/BlitzHotLoader.class").is_ok()
+}
+
+/// The loader the client runs on (saved by `sync_blitz_loader`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlitzLoader {
+    pub file: String,
+    /// The Fabric Loader version it is built from.
+    pub version: String,
+    /// Git's id of the jar (what GitHub lists), to tell when it changed.
+    pub sha: String,
 }
 
 struct Plan {
@@ -421,6 +484,120 @@ impl App {
         }
         self.save_synced(id, &have);
         rep
+    }
+
+    fn loader_dir(&self) -> PathBuf {
+        self.root.join("blitz-loader")
+    }
+
+    /// The Blitz Loader saved by `sync_blitz_loader`, if its jar is still there.
+    pub fn blitz_loader(&self) -> Option<(PathBuf, BlitzLoader)> {
+        let b = fs::read(self.loader_dir().join("active.json")).ok()?;
+        let l: BlitzLoader = serde_json::from_slice(&b).ok()?;
+        loader_version_of(&l.file)?;
+        let p = self.loader_dir().join(&l.file);
+        p.is_file().then_some((p, l))
+    }
+
+    /// Look for a Blitz Loader jar (GitHub's client-mods folder and the one on this computer) and keep a
+    /// checked copy. Anything wrong with it falls back to the copy already kept, and without one to stock Fabric.
+    pub fn sync_blitz_loader(&self, remote: &Result<Vec<Remote>>, run: &Run) -> Option<BlitzLoader> {
+        let empty: &[Remote] = &[];
+        let (listed, remote_ok) = match remote {
+            Ok(l) => (l.as_slice(), true),
+            Err(_) => (empty, false),
+        };
+        let current = self.blitz_loader();
+        let keep = |c: &Option<(PathBuf, BlitzLoader)>| c.as_ref().map(|x| x.1.clone());
+        let Some(w) = loader_want(listed, read_local(&local_dir(&self.root))) else {
+            if remote_ok {
+                // taken out of the folders: back to stock Fabric Loader
+                let _ = fs::remove_dir_all(self.loader_dir());
+                return None;
+            }
+            return keep(&current);
+        };
+        if let Some((_, l)) = &current {
+            if l.file == w.name && l.sha == w.sha {
+                return Some(l.clone());
+            }
+        }
+        let version = loader_version_of(&w.name)?;
+        let dir = self.loader_dir();
+        let saved = fetch_bytes(&w).and_then(|b| {
+            if !valid_loader_jar(&b) {
+                return Err(Error::new("is not a Blitz Loader (a Fabric Loader jar with the Blitz classes in it)"));
+            }
+            fs::create_dir_all(&dir)?;
+            write_atomic(&dir, &w.name, &b)
+        });
+        match saved {
+            Ok(()) => {
+                let l = BlitzLoader { file: w.name.clone(), version, sha: w.sha.clone() };
+                let json = serde_json::to_vec_pretty(&l).unwrap_or_default();
+                if write_atomic(&dir, "active.json", &json).is_err() {
+                    return keep(&current);
+                }
+                if let Ok(rd) = fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        if n.ends_with(".jar") && n != w.name {
+                            let _ = fs::remove_file(e.path());
+                        }
+                    }
+                }
+                run.log_line(&format!("[launcher] Blitz Loader {} updated", l.version));
+                Some(l)
+            }
+            Err(e) => {
+                run.log_line(&format!("[launcher] could not use {}: {}", w.name, e));
+                keep(&current)
+            }
+        }
+    }
+
+    /// Make the Fabric profile of the Blitz Client use the Blitz Loader jar in place of stock Fabric Loader.
+    /// Only when the jar is built from the very Fabric Loader version the profile was made for (its libraries
+    /// match that version); otherwise the game starts on stock Fabric and the console says why.
+    pub fn apply_blitz_loader(&self, vj: &mut crate::launch::VersionJson, inst: &Instance, run: &Run) {
+        use crate::launch::{Download, LibDownloads, Library};
+        let Some((jar, l)) = self.blitz_loader() else {
+            run.log_line("[launcher] Fabric Loader: stock (no Blitz Loader in the client-mods folder)");
+            return;
+        };
+        if l.version != inst.loader_version {
+            run.log_line(&format!("[launcher] Fabric Loader: stock (the Blitz Loader is for {}, this game uses {})", l.version, inst.loader_version));
+            return;
+        }
+        let Some(idx) = vj.libraries.iter().position(|x| x.name.starts_with("net.fabricmc:fabric-loader:")) else {
+            run.log_line("[launcher] Fabric Loader: stock (the profile has no fabric-loader library)");
+            return;
+        };
+        let res = (|| -> Result<(String, Download)> {
+            let bytes = fs::read(&jar)?;
+            let mut h = Sha1::new();
+            h.update(&bytes);
+            let sha1 = hex::encode(h.finalize());
+            let name = format!("net.fabricmc:fabric-loader:{}-blitz", l.version);
+            let path = crate::launch::maven_path(&name);
+            let dest = util::safe_join(&self.shared.join("libraries"), &path)?;
+            if !util::file_ok(&dest, bytes.len() as i64, &sha1) {
+                if let Some(p) = dest.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                let tmp = dest.with_extension("jar.part");
+                fs::write(&tmp, &bytes)?;
+                fs::rename(&tmp, &dest)?;
+            }
+            Ok((name, Download { sha1, size: bytes.len() as i64, url: String::new(), path }))
+        })();
+        match res {
+            Ok((name, d)) => {
+                vj.libraries[idx] = Library { name, downloads: Some(LibDownloads { artifact: Some(d), classifiers: None }), ..Default::default() };
+                run.log_line(&format!("[launcher] Fabric Loader: Blitz Loader {}", l.version));
+            }
+            Err(e) => run.log_line(&format!("[launcher] Fabric Loader: stock (could not set up the Blitz Loader: {})", e)),
+        }
     }
 
     /// The periodic check while the launcher is open: update the mods if that is safe right now,
@@ -584,7 +761,8 @@ impl App {
                     .or_else(|| vers.iter().find(|v| v.stable))
                     .or_else(|| vers.first())
                     .ok_or_else(|| Error::new(format!("Fabric does not have a loader for Minecraft {} yet.", mc)))?;
-                self.create_instance(NAME, &mc, "fabric", &v.id, -1)?
+                // its own memory setting (no limit to start with), not the Launcher's default
+                self.create_instance(NAME, &mc, "fabric", &v.id, 0)?
             }
         };
         let run = self.run_for(&inst.id);
@@ -615,6 +793,25 @@ impl App {
         }
         let (note, warn) = rep.note();
         record(rep.names.clone(), note, warn);
+
+        // the Blitz Loader (if there is one) becomes the client's Fabric Loader. It is built for one
+        // Fabric Loader version, so the instance moves to that version when Fabric offers it
+        let inst = match self.sync_blitz_loader(&remote, &run) {
+            Some(l) if inst.loader_version != l.version => {
+                let offered = self.loader_versions("fabric", &inst.mc).map(|v| v.iter().any(|x| x.id == l.version)).unwrap_or(false);
+                if offered {
+                    let mut i = inst.clone();
+                    i.loader_version = l.version.clone();
+                    self.save_instance(&i)?;
+                    run.log_line(&format!("[launcher] Fabric Loader set to {} for the Blitz Loader", l.version));
+                    i
+                } else {
+                    run.log_line(&format!("[launcher] Fabric has no loader {} for Minecraft {}", l.version, inst.mc));
+                    inst
+                }
+            }
+            _ => inst,
+        };
 
         // Fabric refuses to start (with an error window that waits for a click) when a mod's
         // dependency is missing, so a failure here stops the launch with a clear message
@@ -725,6 +922,108 @@ mod tests {
         assert_eq!(names, ["a.jar", "b.jar", "c.jar"]);
         assert!(matches!(m[0].source, Source::Remote(_)));
         assert!(matches!(m[1].source, Source::Local(_)), "this computer's copy wins");
+    }
+
+    fn fake_loader_jar(with_blitz: bool) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("net/fabricmc/loader/impl/launch/knot/KnotClient.class", o).unwrap();
+        z.write_all(&[0xCA; 80]).unwrap();
+        if with_blitz {
+            z.start_file("net/fabricmc/loader/impl/BlitzHotLoader.class", o).unwrap();
+            z.write_all(&[0xFE; 80]).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn loader_jars_are_named_by_the_fabric_loader_version_they_are_built_from() {
+        assert_eq!(loader_version_of("blitz-loader-0.20.1.jar").as_deref(), Some("0.20.1"));
+        assert_eq!(loader_version_of("blitz-loader-0.20.1+blitz.2.jar").as_deref(), Some("0.20.1+blitz.2"));
+        for bad in ["blitz-loader.jar", "blitz-loader-.jar", "blitz-loader-x.jar", "blitz-loader-0.20.1.zip", "sodium.jar", "blitz-loader-0/../1.jar"] {
+            assert!(loader_version_of(bad).is_none(), "{}", bad);
+        }
+        assert_eq!(cmp_versions("0.20.1", "0.9.3"), std::cmp::Ordering::Greater);
+        assert_eq!(cmp_versions("0.18.1", "0.18.1"), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn a_loader_jar_is_never_treated_as_a_mod_and_the_newest_local_one_wins() {
+        let r = |n: &str, sha: &str| Remote { name: n.into(), sha: sha.into(), url: format!("https://x/{}", n) };
+        let remote = vec![r("sodium.jar", "a"), r("blitz-loader-0.18.1.jar", "b"), r("blitz-loader-0.20.1.jar", "c")];
+        let local = vec![Want { name: "blitz-loader-0.19.0.jar".into(), sha: "d".into(), source: Source::Local(PathBuf::from("/x")) }];
+        let mods = merge(&remote, local.clone());
+        assert_eq!(mods.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), vec!["sodium.jar"]);
+        assert_eq!(loader_want(&remote, local).unwrap().name, "blitz-loader-0.20.1.jar");
+        // the same name on this computer beats GitHub's
+        let mine = Want { name: "blitz-loader-0.20.1.jar".into(), sha: "mine".into(), source: Source::Local(PathBuf::from("/x")) };
+        assert_eq!(loader_want(&remote, vec![mine]).unwrap().sha, "mine");
+        assert!(loader_want(&[], vec![]).is_none());
+        assert!(valid_loader_jar(&fake_loader_jar(true)));
+        assert!(!valid_loader_jar(&fake_loader_jar(false)), "stock Fabric Loader is not a Blitz Loader");
+        assert!(!valid_loader_jar(b"not a zip at all, just text"));
+    }
+
+    #[test]
+    fn the_client_runs_on_the_blitz_loader_when_there_is_one() {
+        use crate::launch::{Library, VersionJson};
+        let root = std::env::temp_dir().join(format!("blitz-loader-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let inst = Instance { id: "c1".into(), name: NAME.into(), mc: "1.21.11".into(), loader: "fabric".into(), loader_version: "0.20.1".into(), ..Default::default() };
+        let run = app.run_for("c1");
+        let profile = || VersionJson {
+            libraries: vec![
+                Library { name: "org.ow2.asm:asm:9.9".into(), ..Default::default() },
+                Library { name: "net.fabricmc:fabric-loader:0.20.1".into(), url: "https://maven.fabricmc.net/".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+
+        // nothing saved: stock Fabric, profile untouched
+        let mut vj = profile();
+        app.apply_blitz_loader(&mut vj, &inst, &run);
+        assert_eq!(vj.libraries[1].name, "net.fabricmc:fabric-loader:0.20.1");
+
+        // a jar on this computer is picked up (GitHub being unreachable does not matter)
+        let jar = fake_loader_jar(true);
+        let folder = local_dir(&root);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("blitz-loader-0.20.1.jar"), &jar).unwrap();
+        let offline: Result<Vec<Remote>> = Err(Error::new("offline"));
+        let l = app.sync_blitz_loader(&offline, &run).expect("the loader is found");
+        assert_eq!((l.version.as_str(), l.file.as_str()), ("0.20.1", "blitz-loader-0.20.1.jar"));
+        // and kept while offline with the file gone from view
+        assert!(app.blitz_loader().is_some());
+
+        let mut vj = profile();
+        app.apply_blitz_loader(&mut vj, &inst, &run);
+        assert_eq!(vj.libraries.len(), 2);
+        assert_eq!(vj.libraries[0].name, "org.ow2.asm:asm:9.9", "the other libraries are untouched");
+        assert_eq!(vj.libraries[1].name, "net.fabricmc:fabric-loader:0.20.1-blitz");
+        let d = vj.libraries[1].downloads.as_ref().unwrap().artifact.as_ref().unwrap();
+        let on_disk = fs::read(app.shared.join("libraries").join(&d.path)).unwrap();
+        assert_eq!(on_disk, jar, "the library file is the Blitz Loader");
+        assert_eq!(d.size, jar.len() as i64);
+
+        // built for another Fabric Loader than the game uses: stock, with the reason in the log
+        let other = Instance { loader_version: "0.19.0".into(), ..inst.clone() };
+        let mut vj = profile();
+        app.apply_blitz_loader(&mut vj, &other, &run);
+        assert_eq!(vj.libraries[1].name, "net.fabricmc:fabric-loader:0.20.1");
+
+        // a file that is not a Blitz Loader is refused and the saved one stays
+        fs::write(folder.join("blitz-loader-0.21.0.jar"), fake_loader_jar(false)).unwrap();
+        let l2 = app.sync_blitz_loader(&offline, &run).unwrap();
+        assert_eq!(l2.version, "0.20.1");
+        let _ = fs::remove_file(folder.join("blitz-loader-0.21.0.jar"));
+
+        // taken off GitHub and off this computer while GitHub is reachable: back to stock Fabric
+        let _ = fs::remove_file(folder.join("blitz-loader-0.20.1.jar"));
+        assert!(app.sync_blitz_loader(&Ok(Vec::new()), &run).is_none());
+        assert!(app.blitz_loader().is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

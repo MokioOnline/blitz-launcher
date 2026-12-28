@@ -34,10 +34,10 @@ impl Sub {
 
     fn blurb(self, w: Which) -> &'static str {
         match (self, w) {
-            (Sub::General, Which::Launcher) => "The game log and the size of the game window.",
-            (Sub::Performance, Which::Launcher) => "Memory and Java for the games you make.",
-            (Sub::General, Which::Client) => "Starting the Blitz Client.",
-            (Sub::Performance, Which::Client) => "Memory and Java for the Blitz Client.",
+            (Sub::General, Which::Launcher) => "The game log for your Library games.",
+            (Sub::Performance, Which::Launcher) => "Memory, Java and the game window for the games you make.",
+            (Sub::General, Which::Client) => "The game log for the Blitz Client.",
+            (Sub::Performance, Which::Client) => "Memory, Java and the game window for the Blitz Client.",
             (Sub::Home, _) => "",
         }
     }
@@ -108,29 +108,47 @@ fn draw(ui: &mut Ui, cx: &mut Cx, pw: f32, w: Which) {
     }
 }
 
-fn launcher_general(ui: &mut Ui, cx: &mut Cx, pw: f32) {
-    let s = &mut cx.st.set;
-    panel(ui, pw, false, |ui| {
-        panel_title(ui, "When you play", false);
-        ui.checkbox(&mut s.console, reg("Open the game log when I press Play", 14.0));
+/// Save one launcher-wide setting right away (the switches work like Easy account switching: no Save needed).
+fn save_now(cx: &mut Cx, f: impl FnOnce(&mut crate::app::Settings)) {
+    let mut req = cx.snap.settings.clone();
+    f(&mut req);
+    cx.h.spawn(move |h| {
+        h.report(h.app.update_settings(req), "Saved");
+        h.refresh();
     });
-    ui.add_space(8.0);
+}
+
+fn game_window_panel(ui: &mut Ui, pw: f32, w: &mut String, h: &mut String, full: &mut bool, hint_text: &str) {
     panel(ui, pw, false, |ui| {
         panel_title(ui, "Game window", false);
-        hint(ui, "Default size for every instance. An instance's own Options can override it.");
+        hint(ui, hint_text);
         ui.horizontal(|ui| {
             let fw = (pw - 42.0 - 14.0) / 2.0;
             ui.vertical(|ui| {
                 label(ui, "Width");
-                num_field(ui, &mut s.w, "auto", fw);
+                num_field(ui, w, "auto", fw);
             });
             ui.vertical(|ui| {
                 label(ui, "Height");
-                num_field(ui, &mut s.h, "auto", fw);
+                num_field(ui, h, "auto", fw);
             });
         });
-        ui.checkbox(&mut s.full, reg("Start the game in fullscreen", 14.0));
+        ui.checkbox(full, reg("Start the game in fullscreen", 14.0));
     });
+}
+
+fn launcher_general(ui: &mut Ui, cx: &mut Cx, pw: f32) {
+    let mut flipped = false;
+    let s = &mut cx.st.set;
+    panel(ui, pw, false, |ui| {
+        panel_title(ui, "Game log", false);
+        flipped = switch(ui, &mut s.console, "Open the game log whenever I press Play");
+        hint(ui, "Off by default. This is for the games in your Library; the Blitz Client has its own switch.");
+    });
+    if flipped {
+        let v = cx.st.set.console;
+        save_now(cx, |r| r.console_on_launch = v);
+    }
 }
 
 fn launcher_performance(ui: &mut Ui, cx: &mut Cx, pw: f32) {
@@ -149,23 +167,27 @@ fn launcher_performance(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         label(ui, "Extra Java options for every instance (optional)");
         field(ui, &mut s.jvm, "-XX:+UseG1GC", pw - 42.0);
     });
+    ui.add_space(8.0);
+    game_window_panel(ui, pw, &mut s.w, &mut s.h, &mut s.full, "Default size for every instance. An instance's own Options can override it.");
 }
 
 fn client_general(ui: &mut Ui, cx: &mut Cx, pw: f32) {
+    let mut flipped = false;
     let s = &mut cx.st.set;
     panel(ui, pw, false, |ui| {
-        panel_title(ui, "Starting", false);
-        ui.checkbox(&mut s.auto_play_client, reg("Start the Blitz Client as soon as Blitz opens", 14.0));
-        hint(
-            ui,
-            "Blitz opens in client mode, uses your saved sign-in, downloads the right Java and Minecraft files for this computer (Windows or Linux) if they are missing, and starts the game. You only sign in with Microsoft once, the first time. Press Save to apply.",
-        );
+        panel_title(ui, "Game log", false);
+        flipped = switch(ui, &mut s.client_console, "Open the game log whenever I press Play");
+        hint(ui, "Off by default. This is only for the Blitz Client; the Launcher has its own switch.");
     });
     ui.add_space(8.0);
     panel(ui, pw, false, |ui| {
         panel_title(ui, "Switching modes", false);
-        hint(ui, "Client mode swaps the launcher for the in-game Blitz Client. Switch between the two with the Launcher / Client toggle at the top of the main sidebar, or press Ctrl+M.");
+        hint(ui, "Client mode swaps the launcher for the in-game Blitz Client. Switch between the two with the Launcher / Client toggle at the top of the main sidebar, or press Ctrl+M. To start the client when the device turns on, use General in the main settings list.");
     });
+    if flipped {
+        let v = cx.st.set.client_console;
+        save_now(cx, |r| r.client_console_on_launch = v);
+    }
 }
 
 fn client_performance(ui: &mut Ui, cx: &mut Cx, pw: f32) {
@@ -185,6 +207,9 @@ fn client_performance(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         cx.st.set.cli_for = inst.id.clone();
         cx.st.set.cli_mem = inst.memory_mb;
         cx.st.set.cli_jvm = inst.jvm_args.clone();
+        cx.st.set.cli_w = if inst.width > 0 { inst.width.to_string() } else { String::new() };
+        cx.st.set.cli_h = if inst.height > 0 { inst.height.to_string() } else { String::new() };
+        cx.st.set.cli_full = inst.fullscreen;
     }
     let mut apply = false;
     let s = &mut cx.st.set;
@@ -198,15 +223,22 @@ fn client_performance(ui: &mut Ui, cx: &mut Cx, pw: f32) {
         panel_title(ui, "Java", false);
         label(ui, "Extra Java options (optional)");
         field(ui, &mut s.cli_jvm, "-XX:+UseG1GC", pw - 42.0);
-        ui.add_space(4.0);
+        hint(ui, "The Blitz Client always uses its own automatic Java. Nothing from the Launcher's Java settings reaches it.");
+    });
+    ui.add_space(8.0);
+    game_window_panel(ui, pw, &mut s.cli_w, &mut s.cli_h, &mut s.cli_full, "The size of the Blitz Client's window. Leave both empty for the game's default.");
+    ui.add_space(8.0);
+    panel(ui, pw, false, |ui| {
         if btn(ui, "Apply to the Blitz Client", Kind::Primary, true, egui::vec2(230.0, 42.0)).clicked() {
             apply = true;
         }
-        hint(ui, "Takes effect the next time the client starts. Close the game first if it is running.");
+        hint(ui, "These settings belong to the Blitz Client only. They take effect the next time it starts; close the game first if it is running.");
     });
     if apply {
         let (id, name, mem, jvm) = (inst.id.clone(), inst.name.clone(), s.cli_mem, s.cli_jvm.clone());
-        let (w, h, full) = (inst.width, inst.height, inst.fullscreen);
+        let w = s.cli_w.trim().parse::<i64>().unwrap_or(0);
+        let h = s.cli_h.trim().parse::<i64>().unwrap_or(0);
+        let full = s.cli_full;
         cx.h.spawn(move |h2| {
             h2.report(h2.app.update_instance(&id, &name, mem, &jvm, w, h, full).map(|_| ()), "Client settings applied");
             h2.refresh();

@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use sha1::{Digest, Sha1};
 
+use crate::netlog::{self, Trace};
 use crate::util::{self, Error, Result};
 
 pub const USER_AGENT: &str = "BlitzLauncher/0.3";
@@ -35,18 +36,23 @@ pub struct Resp {
     pub body: Vec<u8>,
 }
 
-fn read_resp(r: ureq::Response, limit: u64) -> Resp {
+fn read_resp(r: ureq::Response, limit: u64, trace: &Trace) -> Resp {
     let status = r.status();
+    let ctype = r.header("content-type").unwrap_or("").to_string();
     let mut body = Vec::new();
     let _ = r.into_reader().take(limit).read_to_end(&mut body);
+    trace.answered(status, body.len() as u64, &ctype);
     Resp { status, body }
 }
 
-fn finish(res: std::result::Result<ureq::Response, ureq::Error>, limit: u64) -> Result<Resp> {
+fn finish(res: std::result::Result<ureq::Response, ureq::Error>, limit: u64, trace: &Trace) -> Result<Resp> {
     match res {
-        Ok(r) => Ok(read_resp(r, limit)),
-        Err(ureq::Error::Status(_, r)) => Ok(read_resp(r, limit)),
-        Err(e) => Err(Error::new(e.to_string())),
+        Ok(r) => Ok(read_resp(r, limit, trace)),
+        Err(ureq::Error::Status(_, r)) => Ok(read_resp(r, limit, trace)),
+        Err(e) => {
+            trace.failed(&e.to_string());
+            Err(Error::new(e.to_string()))
+        }
     }
 }
 
@@ -59,6 +65,7 @@ pub fn request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<Resp> {
+    let trace = Trace::begin(method, url, headers, body.map(|b| b.len()));
     let mut req = agent.request(method, url);
     for (k, v) in headers {
         req = req.set(k, v);
@@ -67,7 +74,7 @@ pub fn request(
         Some(b) => req.send_bytes(b),
         None => req.call(),
     };
-    finish(res, 4 << 20)
+    finish(res, 4 << 20, &trace)
 }
 
 /// GET that returns the status and body whatever the status is (only transport problems are errors).
@@ -102,41 +109,67 @@ pub fn get_json_with<T: DeserializeOwned>(url: &str, headers: &[(&str, &str)]) -
 
 /// GET with a cap on the size of the answer (used for images).
 pub fn get_limited(url: &str, limit: u64) -> Result<Vec<u8>> {
+    let trace = Trace::begin("GET", url, &[], None);
     let r = match download_agent().get(url).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(c, _)) => return Err(Error::new(format!("GET {}: HTTP {}", url, c))),
-        Err(e) => return Err(Error::new(e.to_string())),
+        Err(ureq::Error::Status(c, r)) => {
+            trace.answered(c, 0, r.header("content-type").unwrap_or(""));
+            return Err(Error::new(format!("GET {}: HTTP {}", url, c)));
+        }
+        Err(e) => {
+            trace.failed(&e.to_string());
+            return Err(Error::new(e.to_string()));
+        }
     };
-    let r = read_resp(r, limit);
+    let r = read_resp(r, limit, &trace);
     Ok(r.body)
 }
 
 /// Stream a download to `tmp`, checking its SHA-1 when one is given.
 fn download_to(url: &str, tmp: &Path, sum: &str, headers: &[(&str, &str)]) -> Result<()> {
+    let trace = Trace::begin("GET", url, headers, None);
     let mut req = download_agent().get(url);
     for (k, v) in headers {
         req = req.set(k, v);
     }
     let resp = match req.call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(c, _)) => return Err(Error::new(format!("GET {}: HTTP {}", url, c))),
-        Err(e) => return Err(Error::new(e.to_string())),
+        Err(ureq::Error::Status(c, r)) => {
+            trace.answered(c, 0, r.header("content-type").unwrap_or(""));
+            return Err(Error::new(format!("GET {}: HTTP {}", url, c)));
+        }
+        Err(e) => {
+            trace.failed(&e.to_string());
+            return Err(Error::new(e.to_string()));
+        }
     };
+    let status = resp.status();
+    let ctype = resp.header("content-type").unwrap_or("").to_string();
     let mut rd = resp.into_reader();
     let mut f = fs::File::create(tmp)?;
     let mut h = Sha1::new();
     let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
     loop {
-        let n = rd.read(&mut buf)?;
+        let n = match rd.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                trace.failed(&format!("the download broke off after {}: {}", netlog::human(total), e));
+                return Err(e.into());
+            }
+        };
         if n == 0 {
             break;
         }
+        total += n as u64;
         h.update(&buf[..n]);
         f.write_all(&buf[..n])?;
     }
     f.flush()?;
     drop(f);
+    trace.answered(status, total, &ctype);
     if !sum.is_empty() && !hex::encode(h.finalize()).eq_ignore_ascii_case(sum) {
+        netlog::push(format!("[net err] checksum of {} did not match", netlog::redact_url(url)));
         return Err(Error::new(format!("checksum mismatch downloading {}", url)));
     }
     Ok(())

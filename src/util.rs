@@ -426,6 +426,7 @@ pub fn open_folder(dir: &Path) {
 }
 
 pub fn open_url(u: &str) {
+    crate::netlog::push(format!("[net out] opening {} in your web browser (the launcher itself sends nothing to it)", crate::netlog::redact_url(u)));
     if cfg!(target_os = "windows") {
         spawn_detached("rundll32", &["url.dll,FileProtocolHandler", u]);
     } else if cfg!(target_os = "macos") {

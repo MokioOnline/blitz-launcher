@@ -11,8 +11,9 @@ use crate::util::{self, Error, Result};
 impl App {
     /// The java executable to use. A path set in Settings wins; otherwise a Temurin JRE of the
     /// exact major version Minecraft asks for is downloaded once and reused.
-    pub fn resolve_java(&self, major: u32, run: &Run) -> Result<String> {
-        let custom = self.settings().java_path;
+    /// `launcher_wide`: false for the Blitz Client, which never uses the Java path from the Launcher settings.
+    pub fn resolve_java(&self, major: u32, run: &Run, launcher_wide: bool) -> Result<String> {
+        let custom = if launcher_wide { self.settings().java_path } else { String::new() };
         if !custom.is_empty() {
             check_java(&custom)?;
             return Ok(custom);

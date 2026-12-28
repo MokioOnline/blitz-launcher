@@ -88,6 +88,8 @@ pub struct UiState {
     pub icons: inst_icon::IconCache,
     pub gate_busy: Arc<AtomicBool>,
     pub console_id: String,
+    /// What the console shows: the game's own output, the launcher's network traffic, the game's connections.
+    pub console_show: (bool, bool, bool),
     pub logo: TextureHandle,
     pub head: Option<(String, TextureHandle)>,
     pub acct_pick: Option<Arc<std::sync::Mutex<Option<PathBuf>>>>,
@@ -114,6 +116,8 @@ impl BlitzApp {
         theme::apply_font(ctx, &look.font);
         let h = Handle::new(app.clone(), ctx.clone());
         if live {
+            let on = app.settings().auto_play_client;
+            std::thread::spawn(move || crate::autostart::sync(on));
             h.start_background();
             crate::updater::start(app.clone(), ctx.clone());
         }
@@ -139,11 +143,13 @@ impl BlitzApp {
             icons: inst_icon::IconCache::new(ctx),
             gate_busy: Arc::new(AtomicBool::new(false)),
             console_id: String::new(),
+            console_show: (true, true, true),
             logo,
             head: None,
             acct_pick: None,
         };
-        let auto_play = crate::blitzclient::wants_auto_play(std::env::args()) || app.settings().auto_play_client;
+        // started with the computer (the login item passes --play-client)
+        let auto_play = crate::blitzclient::wants_auto_play(std::env::args());
         let mut st = st;
         if auto_play {
             st.mode = Mode::Client;
@@ -195,6 +201,13 @@ impl eframe::App for BlitzApp {
         if self.auto_play && snap.auth.signed_in && snap.gone.is_none() {
             self.auto_play = false;
             self.h.toast("Starting Blitz Client…", false);
+            if snap.settings.client_console_on_launch {
+                if let Some(c) = self.h.app.client_instance() {
+                    self.st.console_id = c.id.clone();
+                    self.h.set_console(&c.id);
+                    self.st.view = View::Console;
+                }
+            }
             self.h.act(|app| app.launch_client());
         }
         // leaving the mod browser frees its results and icons (coming back searches afresh)
@@ -834,16 +847,23 @@ mod page_tests {
             assert!(!t.contains("Open the game log") && !t.contains("Default memory"), "the front page only has the cards: {}", t);
         }
         let lg = sub_text(Launcher, Sub::General);
-        assert!(lg.contains("Open the game log") && lg.contains("Game window"), "{}", lg);
+        assert!(lg.contains("Open the game log whenever I press Play") && !lg.contains("Game window"), "{}", lg);
         let lp = sub_text(Launcher, Sub::Performance);
-        assert!(lp.contains("Default memory for new instances") && lp.contains("Custom Java path"), "{}", lp);
+        for want in ["Default memory for new instances", "Custom Java path", "Game window", "Start the game in fullscreen"] {
+            assert!(lp.contains(want), "launcher performance misses {:?}: {}", want, lp);
+        }
         let cg = sub_text(Client, Sub::General);
-        assert!(cg.contains("Start the Blitz Client as soon as Blitz opens"), "{}", cg);
+        assert!(cg.contains("Open the game log whenever I press Play"), "{}", cg);
+        assert!(!cg.contains("Start the Blitz Client as soon") && !cg.contains("Game window"), "{}", cg);
         let cp = sub_text(Client, Sub::Performance);
         assert!(cp.contains("has not been installed yet"), "no client instance in a fresh data folder: {}", cp);
         // the main General tab no longer holds Java or memory
         let general = section_text(settings_view::Section::General);
         assert!(general.contains("Easy account switching") && !general.contains("Custom Java path"), "{}", general);
+        // the start-with-the-device switch sits right under Easy account switching
+        let easy = general.find("Easy account switching").unwrap();
+        let start = general.find("Start with this device").expect("a start-with-device panel");
+        assert!(easy < start && general.contains("Start the Blitz Client when this device turns on"), "{}", general);
     }
 
     #[test]

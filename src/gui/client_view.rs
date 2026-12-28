@@ -280,6 +280,14 @@ pub fn draw_client(ui: &mut Ui, cx: &mut Cx) {
     ui.add_space(24.0);
 
     if play {
+        // the Client has its own "open the game log" switch (not the Launcher's)
+        if cx.snap.settings.client_console_on_launch {
+            if let Some(i) = id.clone() {
+                cx.st.console_id = i.clone();
+                cx.h.set_console(&i);
+                cx.st.view = View::Console;
+            }
+        }
         cx.h.act(|app| app.launch_client());
     }
     if check {

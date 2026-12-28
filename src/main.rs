@@ -3,6 +3,9 @@
 
 mod app;
 mod appearance;
+mod autostart;
+mod connmon;
+mod netlog;
 mod share;
 mod auth;
 mod builddeps;
@@ -23,6 +26,7 @@ mod util;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
+    netlog::init();
     if std::env::args().any(|a| a == "--version") {
         println!("Blitz Launcher {}", updater::VERSION);
         return Ok(());

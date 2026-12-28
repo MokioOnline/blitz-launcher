@@ -496,7 +496,7 @@ impl App {
         if major == 0 {
             major = 8;
         }
-        let java = self.resolve_java(major as u32, run)?;
+        let java = self.resolve_java(major as u32, run, !crate::blitzclient::is_client_instance(inst))?;
         let jar = vdir.join(format!("{}.jar", inst.mc));
         run.set_phase("Downloading Minecraft", 0);
         http::fetch(&client.url, &jar, client.size, &client.sha1)?;
@@ -524,6 +524,9 @@ impl App {
             vj = merge_versions(&vj, &child);
             vj.id = id.clone();
             version_id = id;
+            if inst.loader == "fabric" && crate::blitzclient::is_client_instance(inst) {
+                self.apply_blitz_loader(&mut vj, inst, run);
+            }
         } else if inst.loader != "vanilla" && !inst.loader.is_empty() {
             return Err(Error::new(format!(
                 "the \"{}\" loader is not supported any more. Create a new instance with another loader.",
@@ -719,8 +722,10 @@ impl App {
             game.extend(expand_args(&a.game, &vars));
         }
         let set = self.settings();
+        // the Blitz Client has settings of its own: the Launcher's window size and Java options never reach it
+        let launcher_wide = !crate::blitzclient::is_client_instance(inst);
         let (mut w, mut h, mut full) = (inst.width, inst.height, inst.fullscreen);
-        if w == 0 && h == 0 && !full {
+        if launcher_wide && w == 0 && h == 0 && !full {
             // the instance has no window preference: use the launcher-wide one
             w = set.width;
             h = set.height;
@@ -735,7 +740,7 @@ impl App {
             game.push(h.to_string());
         }
         // extra Java options: launcher-wide first, then the instance's own (the last one wins)
-        let extra: Vec<String> = format!("{} {}", set.jvm_args, inst.jvm_args)
+        let extra: Vec<String> = format!("{} {}", if launcher_wide { set.jvm_args.as_str() } else { "" }, inst.jvm_args)
             .split_whitespace()
             .map(|s| s.to_string())
             .collect();
@@ -796,6 +801,15 @@ impl App {
         args.extend(run.take_extra_args());
         let mut cmd = Command::new(&plan.java);
         cmd.args(&args).current_dir(&gd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if crate::blitzclient::is_client_instance(inst) {
+            // the exact command, so the Blitz Loader's "Restart to apply" can start the same game again
+            // (Windows does not tell a program its own arguments)
+            let mut line = vec![plan.java.clone()];
+            line.extend(args.iter().cloned());
+            if let Ok(json) = serde_json::to_string(&line) {
+                cmd.env("BLITZ_RELAUNCH", json);
+            }
+        }
         self.spawn_game(cmd, inst, run, &format!("Minecraft {} with {}", inst.mc, plan.java))
     }
 
@@ -806,6 +820,7 @@ impl App {
         let mut child = cmd.spawn().map_err(|e| Error::new(format!("could not start the game: {}", e)))?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let pid = child.id();
         {
             *run.child.lock().unwrap() = Some(child);
             let mut r = run.inner.lock().unwrap();
@@ -813,6 +828,8 @@ impl App {
             r.phase = String::new();
             r.stopped = false;
         }
+        // every connection the game opens or closes shows up in its console, with where it goes
+        crate::connmon::watch(pid, run.clone());
 
         let mut saved = inst.clone();
         saved.last_played = now_ms();

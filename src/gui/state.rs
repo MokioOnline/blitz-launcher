@@ -33,6 +33,8 @@ pub struct Shared {
     pub console_id: String,
     pub logs: Vec<String>,
     pub log_next: usize,
+    /// Where the network traffic log was read up to (u64::MAX: not read yet, start with the recent lines).
+    pub net_next: u64,
     pub gone: Option<String>,
 }
 
@@ -76,6 +78,7 @@ impl Handle {
             console_id: String::new(),
             logs: Vec::new(),
             log_next: 0,
+            net_next: u64::MAX,
             gone: None,
         };
         Handle { app, sh: Arc::new(Mutex::new(sh)), ctx }
@@ -191,6 +194,7 @@ impl Handle {
         s.console_id = id.to_string();
         s.logs.clear();
         s.log_next = 0;
+        s.net_next = u64::MAX;
     }
 
     pub fn snapshot(&self) -> Snap {
@@ -252,18 +256,22 @@ impl Handle {
 
         let h = self.clone();
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(700));
-            let (id, from) = {
+            std::thread::sleep(Duration::from_millis(250));
+            let (id, from, net_from) = {
                 let s = h.sh.lock().unwrap();
-                (s.console_id.clone(), s.log_next)
+                (s.console_id.clone(), s.log_next, s.net_next)
             };
             if id.is_empty() {
                 continue;
             }
-            let (lines, next) = h.app.run_for(&id).logs_from(from);
+            let (mut lines, next) = h.app.run_for(&id).logs_from(from);
+            // the launcher's own network traffic goes into the same console, in the order it happens
+            let (net, net_next) = if net_from == u64::MAX { crate::netlog::tail(300) } else { crate::netlog::since(net_from) };
+            lines.extend(net);
             let mut s = h.sh.lock().unwrap();
             if s.console_id == id {
                 let any = !lines.is_empty();
+                s.net_next = net_next;
                 s.logs.extend(lines);
                 if s.logs.len() > 5000 {
                     let cut = s.logs.len() - 5000;

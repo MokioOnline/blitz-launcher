@@ -14,4 +14,7 @@ Optional: a file called `minecraft-version.txt` with one line, for example `1.21
 the client plays. Without it the launcher uses 1.21.11. If you put Fabric API in this folder yourself, the launcher
 uses yours instead of downloading one.
 
+A jar called `blitz-loader-<version>.jar` (for example `blitz-loader-0.20.1.jar`) is not installed as a mod: it is the loader the
+client runs on (the Blitz Loader, a Fabric Loader build with the Blitz button). The `<version>` is the Fabric Loader version it was built from.
+
 Other files in this folder (like this README) are ignored.

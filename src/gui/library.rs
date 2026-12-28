@@ -301,6 +301,14 @@ pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
     if !inst.status.err.is_empty() {
         ui.label(reg(inst.status.err.clone(), 12.5).color(DANGER()));
     }
+    // what to show: the game's own output, the launcher's network traffic, and the game's own connections
+    ui.horizontal(|ui| {
+        let (g, n, c) = &mut cx.st.console_show;
+        ui.checkbox(g, reg("Game output", 13.0));
+        ui.checkbox(n, reg("Launcher network traffic", 13.0)).on_hover_text("Every request the launcher sends and every answer it gets, with where it goes (secrets are hidden)");
+        ui.checkbox(c, reg("Game connections", 13.0)).on_hover_text("The connections the running game opens and closes, and where they lead");
+    });
+    let (show_game, show_net, show_conn) = cx.st.console_show;
     egui::Frame::none()
         .fill(alpha(FIELD_BG(), 0.85))
         .rounding(14.0)
@@ -311,15 +319,35 @@ pub fn draw_console(ui: &mut Ui, cx: &mut Cx) {
             ui.set_width(ui.available_width());
             let s = h.sh.lock().unwrap();
             if s.logs.is_empty() {
-                ui.label(reg("Nothing yet. Press Play to start the game; its output shows up here.", 13.0).color(MUTED()));
+                ui.label(reg("Nothing yet. Press Play to start the game; its output and network traffic show up here.", 13.0).color(MUTED()));
             }
-            let n = s.logs.len();
+            let shown: Vec<usize> = (0..s.logs.len())
+                .filter(|&k| {
+                    let l = &s.logs[k];
+                    if l.contains("[net game]") {
+                        show_conn
+                    } else if crate::netlog::is_net_line(l) {
+                        show_net
+                    } else {
+                        show_game
+                    }
+                })
+                .collect();
             ui.spacing_mut().item_spacing.y = 2.0;
-            egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 16.0, n, |ui, range| {
+            egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 16.0, shown.len(), |ui, range| {
                 for k in range {
-                    let l = s.logs[k].replace('\t', "    ");
+                    let l = s.logs[shown[k]].replace('\t', "    ");
                     let low = l.to_lowercase();
-                    let col = if low.contains("error") || low.contains("exception") || low.contains("fatal") {
+                    let col = if l.contains("[net out]") {
+                        ACCENT()
+                    } else if l.contains("[net in ]") {
+                        // 4xx and 5xx answers stand out
+                        if l.contains("[net in ] 4") || l.contains("[net in ] 5") { AMBER() } else { GREEN() }
+                    } else if l.contains("[net err]") {
+                        DANGER()
+                    } else if l.contains("[net game]") {
+                        BLUE()
+                    } else if low.contains("error") || low.contains("exception") || low.contains("fatal") {
                         DANGER()
                     } else if low.contains("warn") {
                         AMBER()
