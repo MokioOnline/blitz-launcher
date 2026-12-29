@@ -1,12 +1,12 @@
 # Blitz Launcher
 
-> ## ⚠️ In development — not ready for public use
+> ## ⚠️ In development — 
 >
 > **Blitz Launcher is still being built and tested. It is not released, and I am not asking or recommending
 > that anyone install it yet.** Things may be broken, change without notice, or be removed.
 >
-> It will be officially available at **[mokio.online](https://mokio.online)**. Please wait for it to be
-> announced there, and only download it from there.
+> It will be officially available at **[mokio.online](https://mokio.online)** when complete. Please wait for it to be
+> announced there, and only download it from there or other official sources.
 >
 > This repository exists to host the project and its test builds. Anything in the Releases section is
 > an early test build, not a finished product, and comes with no support or guarantees.
