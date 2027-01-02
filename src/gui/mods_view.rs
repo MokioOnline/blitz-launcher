@@ -155,7 +155,7 @@ fn modable(cx: &Cx, pack: bool) -> Vec<InstView> {
         .instances
         .iter()
         // mods need a mod loader; texture packs work in every instance
-        .filter(|i| if pack { i.inst.loader != crate::rustclient::LOADER } else { crate::mods::is_modded(&i.inst.loader) })
+        .filter(|i| if pack { i.inst.loader != crate::rustclient::LOADER && !crate::bedrock::is_bedrock(&i.inst.loader) } else { crate::mods::is_modded(&i.inst.loader) })
         .cloned()
         .collect()
 }

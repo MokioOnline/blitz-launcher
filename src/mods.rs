@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::app::{App, Instance};
+use crate::app::{App, Instance, Run};
 use crate::http;
 use crate::util::{self, Error, Result};
 
@@ -124,6 +124,26 @@ fn valid_project(s: &str) -> bool {
 /* ------------------------------------------------------------------ */
 /* Installed mods bookkeeping                                          */
 /* ------------------------------------------------------------------ */
+
+/// A mod with a different version available for the instance's game version.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModUpdate {
+    pub project_id: String,
+    pub title: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdateReport {
+    pub updated: Vec<ModUpdate>,
+    pub failed: Vec<String>,
+}
+
+/// Is the offered file a different version from the installed one?
+fn is_newer_file(have: &ModEntry, offered_file: &str, offered_version: &str) -> bool {
+    offered_file != have.file || (!offered_version.is_empty() && offered_version != have.version)
+}
 
 /// One installed mod, remembered in the instance's mods.json.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -661,6 +681,7 @@ impl App {
         r: &DepRef,
         dep: bool,
         depth: usize,
+        replace: bool,
     ) -> Result<()> {
         if !done.insert(r.project.clone()) {
             return Ok(());
@@ -672,8 +693,9 @@ impl App {
             return Err(Error::new("bad project id"));
         }
         let is_cf = r.project.starts_with("cf:");
-        if let Some(ex) = mods.get(&r.project) {
-            if self.mods_dir(&inst.id).join(&ex.file).exists() {
+        let old = mods.get(&r.project).cloned();
+        if let Some(ex) = &old {
+            if !replace && self.mods_dir(&inst.id).join(&ex.file).exists() {
                 return Ok(()); // already installed
             }
         }
@@ -710,8 +732,16 @@ impl App {
         mods.insert(r.project.clone(), e.clone());
         added.push(e);
         self.save_mods(&inst.id, mods)?;
+        // an update replaces the old file only now that the new one is safely downloaded
+        if replace {
+            if let Some(ex) = old {
+                if ex.file != rs.file && util::valid_mod_file(&ex.file) {
+                    let _ = fs::remove_file(self.mods_dir(&inst.id).join(&ex.file));
+                }
+            }
+        }
         for d in &rs.deps {
-            self.install_one(inst, loaders, mods, done, added, d, true, depth + 1)
+            self.install_one(inst, loaders, mods, done, added, d, true, depth + 1, false)
                 .map_err(|e| Error::new(format!("required dependency failed: {}", e)))?;
         }
         Ok(())
@@ -721,6 +751,7 @@ impl App {
     /// Returns what was added.
     pub fn install_mod(&self, id: &str, project_id: &str) -> Result<Vec<ModEntry>> {
         let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
         let loaders = mod_loaders(&inst);
         if loaders.is_empty() {
             return Err(Error::new(NO_LOADER_MSG));
@@ -736,8 +767,155 @@ impl App {
         let mut done = HashSet::new();
         let mut added = Vec::new();
         let r = DepRef { project: project_id.to_string(), version: String::new() };
-        self.install_one(&inst, &loaders, &mut mods, &mut done, &mut added, &r, false, 0)?;
+        self.install_one(&inst, &loaders, &mut mods, &mut done, &mut added, &r, false, 0, false)?;
         Ok(added)
+    }
+
+    /// Which mods installed through Blitz have a different version available for this instance's
+    /// game version (and loader). Mods added by hand are never touched.
+    pub fn check_mod_updates(&self, id: &str) -> Result<Vec<ModUpdate>> {
+        let inst = self.load_instance(id)?;
+        let loaders = mod_loaders(&inst);
+        if loaders.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mods = self.load_mods(&inst.id);
+        let mut list: Vec<&ModEntry> = mods
+            .values()
+            .filter(|e| e.managed && valid_project(&e.project_id) && self.mods_dir(&inst.id).join(&e.file).exists())
+            .collect();
+        list.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        let (mut out, mut failed) = (Vec::new(), 0);
+        for e in &list {
+            let r = DepRef { project: e.project_id.clone(), version: String::new() };
+            let is_cf = e.project_id.starts_with("cf:");
+            let rs = if is_cf { self.resolve_curseforge(&r, &inst) } else { self.resolve_modrinth(&r, &inst, &loaders) };
+            match rs {
+                Ok(rs) => {
+                    if is_newer_file(e, &rs.file, &rs.version) {
+                        out.push(ModUpdate { project_id: e.project_id.clone(), title: e.title.clone(), from: e.version.clone(), to: rs.version.clone() });
+                    }
+                }
+                Err(_) => failed += 1,
+            }
+        }
+        if !list.is_empty() && failed == list.len() {
+            return Err(Error::new("Could not reach the mod sites to look for updates."));
+        }
+        Ok(out)
+    }
+
+    /// Update mods to the version offered for this instance's game version. `only` limits it to those
+    /// projects (empty: all). A mod that cannot be updated keeps its old file.
+    pub fn update_mods(&self, id: &str, only: &[String]) -> Result<UpdateReport> {
+        let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
+        let loaders = mod_loaders(&inst);
+        if loaders.is_empty() {
+            return Err(Error::new(NO_LOADER_MSG));
+        }
+        if self.run_for(id).status().state == "running" {
+            return Err(Error::new("Close the game before changing mods."));
+        }
+        let _g = self.mod_lock.lock().unwrap();
+        let mut mods = self.load_mods(&inst.id);
+        let targets: Vec<String> = {
+            let mut t: Vec<&ModEntry> = mods.values().filter(|e| e.managed && (only.is_empty() || only.contains(&e.project_id))).collect();
+            t.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            t.iter().map(|e| e.project_id.clone()).collect()
+        };
+        let mut report = UpdateReport::default();
+        for pid in targets {
+            let before = mods.get(&pid).cloned().unwrap_or_default();
+            let (mut done, mut added) = (HashSet::new(), Vec::new());
+            let r = DepRef { project: pid.clone(), version: String::new() };
+            match self.install_one(&inst, &loaders, &mut mods, &mut done, &mut added, &r, before.dependency, 0, true) {
+                Ok(()) => {
+                    if let Some(now) = mods.get(&pid) {
+                        if now.file != before.file || now.version != before.version {
+                            report.updated.push(ModUpdate { project_id: pid.clone(), title: now.title.clone(), from: before.version.clone(), to: now.version.clone() });
+                        }
+                    }
+                }
+                Err(e) => report.failed.push(format!("{}: {}", before.title, e)),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Called before the game starts: updates the instance's mods when the person left automatic updates on.
+    /// Never stops the game from starting. At most one check every 30 minutes.
+    pub fn auto_update_mods(&self, inst: &Instance, run: &Run) {
+        if inst.auto_update_off || !is_modded(&inst.loader) || crate::blitzclient::is_client_instance(inst) {
+            return;
+        }
+        let stamp = self.inst_dir(&inst.id).join(".update-check");
+        let now = crate::auth::unix_now();
+        if let Ok(t) = fs::read_to_string(&stamp) {
+            if now - t.trim().parse::<i64>().unwrap_or(0) < 30 * 60 {
+                return;
+            }
+        }
+        if self.load_mods(&inst.id).values().all(|e| !e.managed) {
+            return;
+        }
+        run.set_phase("Checking mods for updates", 0);
+        let found = match self.check_mod_updates(&inst.id) {
+            Ok(f) => f,
+            Err(e) => {
+                run.log_line(&format!("[launcher] could not check mod updates: {}", e));
+                return;
+            }
+        };
+        let _ = fs::write(&stamp, now.to_string());
+        if found.is_empty() {
+            run.log_line("[launcher] mods are up to date");
+            return;
+        }
+        run.set_phase("Updating mods", 0);
+        let only: Vec<String> = found.iter().map(|u| u.project_id.clone()).collect();
+        match self.update_mods(&inst.id, &only) {
+            Ok(r) => {
+                for u in &r.updated {
+                    run.log_line(&format!("[launcher] updated {}: {} -> {}", u.title, u.from, u.to));
+                }
+                for f in &r.failed {
+                    run.log_line(&format!("[launcher] could not update {}", f));
+                }
+            }
+            Err(e) => run.log_line(&format!("[launcher] could not update mods: {}", e)),
+        }
+    }
+
+    /// The loader version offered for this instance's game version, when it differs from the one in use.
+    pub fn newer_loader(&self, id: &str) -> Result<Option<crate::app::LoaderVer>> {
+        let inst = self.load_instance(id)?;
+        if inst.loader == "vanilla" || inst.loader.is_empty() || crate::rustclient::is_rust_client(&inst.loader) {
+            return Ok(None);
+        }
+        let list = self.loader_versions(&inst.loader, &inst.mc)?;
+        let best = list.iter().find(|v| v.recommended).or_else(|| list.iter().find(|v| v.stable)).or_else(|| list.first());
+        Ok(best.filter(|v| v.id != inst.loader_version).cloned())
+    }
+
+    /// Switch the instance to another loader version; the game files for it are fetched on the next Play.
+    pub fn set_loader_version(&self, id: &str, version: &str) -> Result<()> {
+        let mut inst = self.load_instance(id)?;
+        if self.run_for(id).status().state == "running" {
+            return Err(Error::new("Close the game before updating its loader."));
+        }
+        let offered = self.loader_versions(&inst.loader, &inst.mc)?;
+        if !offered.iter().any(|v| v.id == version) {
+            return Err(Error::new("That loader version is not offered for this game version."));
+        }
+        inst.loader_version = version.to_string();
+        self.save_instance(&inst)
+    }
+
+    pub fn set_auto_update(&self, id: &str, on: bool) -> Result<()> {
+        let mut inst = self.load_instance(id)?;
+        inst.auto_update_off = !on;
+        self.save_instance(&inst)
     }
 
     pub fn remove_mod(&self, id: &str, file: &str) -> Result<()> {
@@ -763,6 +941,7 @@ impl App {
     /// Copy a .jar from the computer into the instance's mods folder (works for any site).
     pub fn add_mod_file(&self, id: &str, src: &std::path::Path) -> Result<String> {
         let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
         if mod_loaders(&inst).is_empty() {
             return Err(Error::new(NO_LOADER_MSG));
         }
@@ -932,6 +1111,7 @@ impl App {
     /// Download a texture pack into the instance's resourcepacks folder.
     pub fn install_rpack(&self, id: &str, project_id: &str) -> Result<Vec<ModEntry>> {
         let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
         if self.run_for(id).status().state == "running" {
             return Err(Error::new("Close the game before changing texture packs."));
         }
@@ -1006,6 +1186,7 @@ impl App {
     /// Copy a .zip texture pack from the computer into the instance's resourcepacks folder.
     pub fn add_rpack_file(&self, id: &str, src: &std::path::Path) -> Result<String> {
         let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
         if self.run_for(id).status().state == "running" {
             return Err(Error::new("Close the game before changing texture packs."));
         }
@@ -1051,6 +1232,92 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn modded_instance(app: &App, id: &str) -> Instance {
+        let inst = Instance { id: id.into(), name: "m".into(), mc: "1.21.1".into(), loader: "fabric".into(), loader_version: "0.16.0".into(), ..Default::default() };
+        app.save_instance(&inst).unwrap();
+        fs::create_dir_all(app.mods_dir(id)).unwrap();
+        inst
+    }
+
+    #[test]
+    fn a_different_file_or_version_counts_as_an_update() {
+        let have = ModEntry { file: "sodium-0.5.8.jar".into(), version: "0.5.8".into(), ..Default::default() };
+        assert!(!is_newer_file(&have, "sodium-0.5.8.jar", "0.5.8"));
+        assert!(is_newer_file(&have, "sodium-0.6.0.jar", "0.6.0"));
+        assert!(is_newer_file(&have, "sodium-0.5.8.jar", "0.5.9"), "same file name, new version number");
+        assert!(!is_newer_file(&have, "sodium-0.5.8.jar", ""), "an unknown version alone is not an update");
+    }
+
+    #[test]
+    fn automatic_updates_are_on_unless_switched_off_and_the_setting_is_saved() {
+        let root = std::env::temp_dir().join(format!("blitz-upd-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let inst = modded_instance(&app, "u1");
+        // old instance files (no key) are on
+        assert!(!inst.auto_update_off);
+        let json = fs::read_to_string(app.inst_file("u1")).unwrap();
+        assert!(!json.contains("autoUpdateOff"), "the default is not written: {}", json);
+        app.set_auto_update("u1", false).unwrap();
+        assert!(app.load_instance("u1").unwrap().auto_update_off);
+        assert!(fs::read_to_string(app.inst_file("u1")).unwrap().contains("autoUpdateOff"));
+        app.set_auto_update("u1", true).unwrap();
+        assert!(!app.load_instance("u1").unwrap().auto_update_off);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn there_is_nothing_to_update_without_managed_mods_or_a_loader() {
+        let root = std::env::temp_dir().join(format!("blitz-upd-test2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        modded_instance(&app, "u2");
+        assert!(app.check_mod_updates("u2").unwrap().is_empty(), "no mods installed through Blitz");
+        // a mod added by hand is never offered an update
+        fs::write(app.mods_dir("u2").join("hand-added.jar"), b"jar").unwrap();
+        assert!(app.check_mod_updates("u2").unwrap().is_empty());
+        // vanilla: no mods can be updated at all
+        let van = Instance { id: "u3".into(), name: "v".into(), mc: "1.21.1".into(), loader: "vanilla".into(), ..Default::default() };
+        app.save_instance(&van).unwrap();
+        assert!(app.check_mod_updates("u3").unwrap().is_empty());
+        assert!(app.update_mods("u3", &[]).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_automatic_check_is_skipped_when_off_recent_or_there_is_nothing_of_ours() {
+        let root = std::env::temp_dir().join(format!("blitz-upd-test3-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = App::new(root.clone());
+        let mut inst = modded_instance(&app, "u4");
+        let managed = ModEntry { project_id: "AANobbMI".into(), title: "Sodium".into(), file: "sodium.jar".into(), version: "1".into(), managed: true, ..Default::default() };
+        let mut map = HashMap::new();
+        map.insert(managed.project_id.clone(), managed);
+        app.save_mods("u4", &map).unwrap();
+        fs::write(app.mods_dir("u4").join("sodium.jar"), b"jar").unwrap();
+        let run = app.run_for("u4");
+        let lines = |run: &Run| run.logs_from(0).0.join("\n");
+
+        // switched off: silent
+        inst.auto_update_off = true;
+        app.auto_update_mods(&inst, &run);
+        assert!(lines(&run).is_empty(), "{}", lines(&run));
+        // checked a moment ago: silent, and the time of the last check is kept
+        inst.auto_update_off = false;
+        let stamp = app.inst_dir("u4").join(".update-check");
+        let now = crate::auth::unix_now();
+        fs::write(&stamp, now.to_string()).unwrap();
+        app.auto_update_mods(&inst, &run);
+        assert!(lines(&run).is_empty(), "{}", lines(&run));
+        assert_eq!(fs::read_to_string(&stamp).unwrap(), now.to_string());
+        // the Blitz Client is kept up to date from its own folder
+        let client = Instance { name: crate::blitzclient::NAME.into(), ..inst.clone() };
+        let _ = fs::remove_file(&stamp);
+        app.auto_update_mods(&client, &run);
+        assert!(lines(&run).is_empty(), "{}", lines(&run));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn texture_pack_file_names_and_links() {

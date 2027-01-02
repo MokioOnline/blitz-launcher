@@ -360,20 +360,26 @@ fn draw_list(ui: &mut Ui, cx: &mut Cx, icons: &crate::gui::images::ImageCache) {
                         let app = &cx.h.app;
                         let tex = cx.st.packs.thumbs.get(cx.ctx, &key, &mut budget, || app.pack_icon_bytes(&p.id));
                         pack_icon(ui.painter(), icon, tex.as_ref(), &p.name);
-                        let tx = rect.left() + 110.0;
-                        let tw = rect.width() - 126.0;
+                        let tx = rect.left() + 112.0;
+                        let tw = rect.right() - 16.0 - tx;
                         let name = fit(ui, &p.name, font_bold(16.0), tw);
-                        ui.painter().text(egui::pos2(tx, rect.top() + 30.0), egui::Align2::LEFT_CENTER, name, font_bold(16.0), TEXT());
-                        let desc = if p.description.is_empty() { "No description".to_string() } else { p.description.clone() };
-                        let desc = fit(ui, &desc, font_reg(12.5), tw);
-                        ui.painter().text(egui::pos2(tx, rect.top() + 54.0), egui::Align2::LEFT_CENTER, desc, font_reg(12.5), MUTED());
-                        ui.painter().text(
-                            egui::pos2(tx, rect.top() + 82.0),
-                            egui::Align2::LEFT_CENTER,
-                            format!("Every version   ·   textures from {}   ·   {} × {} px", p.mc, p.res, p.res),
-                            font_med(12.0),
-                            ACCENT(),
-                        );
+                        let name = ui.fonts(|f| f.layout_no_wrap(name, font_bold(16.0), TEXT()));
+                        let desc = if p.description.trim().is_empty() { "No description" } else { p.description.trim() };
+                        // up to two lines, ending in "…" when there is more
+                        let mut job = egui::text::LayoutJob::simple(desc.replace('\n', " "), font_reg(12.5), MUTED(), tw);
+                        job.wrap.max_rows = 2;
+                        let desc = ui.fonts(|f| f.layout_job(job));
+                        let info = fit(ui, &format!("{} textures, {} px", p.mc, p.res), font_med(12.0), tw);
+                        let info = ui.fonts(|f| f.layout_no_wrap(info, font_med(12.0), ACCENT()));
+                        // the three pieces sit together, centred beside the icon
+                        let (gap_name, gap_info) = (4.0, 8.0);
+                        let tall = name.size().y + gap_name + desc.size().y + gap_info + info.size().y;
+                        let mut y = rect.center().y - tall / 2.0;
+                        for (galley, gap) in [(name, gap_name), (desc, gap_info), (info, 0.0)] {
+                            let h = galley.size().y;
+                            ui.painter().galley(egui::pos2(tx, y), galley, TEXT());
+                            y += h + gap;
+                        }
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             open = Some(p.id.clone());
                         }
@@ -462,7 +468,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, pack: &PackInfo, t: &mut Top) {
         .snap
         .instances
         .iter()
-        .filter(|i| i.inst.loader != crate::rustclient::LOADER)
+        .filter(|i| i.inst.loader != crate::rustclient::LOADER && !crate::bedrock::is_bedrock(&i.inst.loader))
         .map(|i| (i.inst.id.clone(), format!("{}  ·  {}", i.inst.name, i.inst.mc)))
         .collect();
     let ctx = cx.ctx;

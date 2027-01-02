@@ -514,6 +514,7 @@ impl App {
     /// Export the pack into an instance's resourcepacks folder and switch it on there.
     pub fn install_pack(&self, id: &str, inst_id: &str) -> Result<String> {
         let inst = self.load_instance(inst_id)?;
+        crate::bedrock::refuse_files(&inst)?;
         let info = self
             .list_packs()
             .into_iter()

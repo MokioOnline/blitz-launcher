@@ -91,6 +91,9 @@ pub struct Instance {
     pub loader: String, // vanilla | fabric | quilt | forge | neoforge | stevenarella
     #[serde(rename = "loaderVersion")]
     pub loader_version: String,
+    /// Turn off the automatic mod updates that run when the game starts (on for everyone who never touched it).
+    #[serde(rename = "autoUpdateOff", skip_serializing_if = "util::is_false")]
+    pub auto_update_off: bool,
     /// The logo shown on the instance: `block`, `blitz` or `custom` (then `icon.png` is in its folder).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
@@ -391,6 +394,8 @@ impl App {
     pub fn inst_views(&self) -> Vec<InstView> {
         self.list_instances()
             .into_iter()
+            // only accounts that own Bedrock see it
+            .filter(|inst| !crate::bedrock::is_bedrock(&inst.loader) || self.shows_bedrock())
             .map(|inst| {
                 let status = self.run_for(&inst.id).status();
                 let installed = self.is_installed(&inst);
@@ -522,6 +527,9 @@ impl App {
         loader_version: &str,
         memory_mb: i64,
     ) -> Result<Instance> {
+        if crate::bedrock::is_bedrock(loader) {
+            return self.create_bedrock_instance(name);
+        }
         let loader = if loader.is_empty() { "vanilla" } else { loader };
         if loader != "vanilla" {
             if self.loader_base(loader).is_none()
@@ -630,6 +638,7 @@ impl App {
 
     pub fn duplicate_instance(&self, id: &str) -> Result<Instance> {
         let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
         if self.run_for(id).status().state != "idle" {
             return Err(Error::new("Stop the game before duplicating it."));
         }

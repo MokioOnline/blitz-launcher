@@ -4,10 +4,12 @@
 mod app;
 mod appearance;
 mod autostart;
+mod windowicon;
 mod connmon;
 mod netlog;
 mod share;
 mod auth;
+mod bedrock;
 mod builddeps;
 mod forge;
 mod gui;

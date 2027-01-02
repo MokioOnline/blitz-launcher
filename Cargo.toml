@@ -25,3 +25,6 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13", default-features = false }

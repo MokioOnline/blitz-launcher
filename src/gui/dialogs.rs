@@ -27,6 +27,9 @@ pub const LOADERS: [(&str, &str, &str, bool); 6] = [
 ];
 
 pub fn loader_name(id: &str) -> String {
+    if crate::bedrock::is_bedrock(id) {
+        return "Bedrock".into();
+    }
     for l in LOADERS.iter() {
         if l.0 == id {
             return l.1.to_string();
@@ -86,6 +89,8 @@ pub enum CreateMsg {
     Games(u64, Result<Option<Vec<String>>>),
     Lv(u64, Result<Vec<LoaderVer>>),
     Done(Result<Instance>),
+    /// Does the account own Bedrock Edition?
+    Bedrock(Result<bool>),
 }
 
 pub struct CreateState {
@@ -108,6 +113,10 @@ pub struct CreateState {
     rx: Receiver<CreateMsg>,
     /// Set when the game is for a Developer-menu project: (project id, project name).
     project: Option<(String, String)>,
+    /// Offer the Bedrock edition: Windows or Linux, and the account owns it.
+    bedrock: bool,
+    /// Why the ownership check failed, if it did.
+    bedrock_err: String,
 }
 
 impl CreateState {
@@ -141,7 +150,16 @@ impl CreateState {
             tx,
             rx,
             project: None,
+            bedrock: false,
+            bedrock_err: String::new(),
         };
+        if crate::bedrock::supported() {
+            let tx = c.tx.clone();
+            h.spawn(move |h| {
+                let _ = tx.send(CreateMsg::Bedrock(h.app.owns_bedrock()));
+                h.repaint();
+            });
+        }
         c.pick_loader(h, "vanilla", &snap.versions);
         if snap.versions.is_empty() && !snap.ver_err.is_empty() {
             h.load_versions();
@@ -221,11 +239,24 @@ impl CreateState {
         });
     }
 
+    fn pick_bedrock(&mut self) {
+        self.loader = crate::bedrock::LOADER.into();
+        // answers still on their way belong to the Java choice
+        self.gtok += 1;
+        self.ltok += 1;
+        self.mc.clear();
+        self.lv.clear();
+        self.lv_loading = false;
+        self.status.clear();
+    }
+
     /// Handle finished background work. Returns true when the dialog should close.
     fn poll(&mut self, h: &Handle, versions: &[(String, String)]) -> bool {
         let mut close = false;
         while let Ok(m) = self.rx.try_recv() {
             match m {
+                CreateMsg::Bedrock(Ok(owns)) => self.bedrock = owns,
+                CreateMsg::Bedrock(Err(e)) => self.bedrock_err = e.to_string(),
                 CreateMsg::Games(tok, res) => {
                     if tok != self.gtok {
                         continue;
@@ -269,7 +300,8 @@ impl CreateState {
                         h.toast(e.to_string(), true);
                     }
                     Ok(inst) => {
-                        h.toast(format!("Creating \"{}\"… downloading game files.", inst.name), false);
+                        let from = if crate::bedrock::is_bedrock(&inst.loader) { "setting up Bedrock" } else { "downloading game files" };
+                        h.toast(format!("Creating \"{}\"… {}.", inst.name, from), false);
                         close = true;
                     }
                 },
@@ -290,6 +322,7 @@ pub fn draw_create(cx: &mut Cx) {
     let mut picked_version: Option<String> = None;
     let mut picked_loader: Option<String> = None;
     let mut submit = false;
+    let mut picked_edition: Option<bool> = None;
     let mut cancel = false;
     let mut snap_changed = false;
     let mut search_changed = false;
@@ -310,136 +343,161 @@ pub fn draw_create(cx: &mut Cx) {
                 c.name = name;
             }
         }
-        label(ui, "Loader");
-        ui.horizontal_wrapped(|ui| {
-            for (id, title, _, off) in LOADERS.iter() {
-                let on = c.loader == *id;
-                let b = egui::Button::new(med(*title, 13.5).color(if on { TEXT() } else { MUTED() }))
-                    .fill(if on { alpha(VIOLET(), 0.2) } else { overlay(0.04) })
-                    .stroke(egui::Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET() } else { LINE() }))
-                    .rounding(18.0)
-                    .min_size(egui::vec2(0.0, 34.0));
-                if ui.add_enabled(!*off, b).clicked() && !on {
-                    picked_loader = Some(id.to_string());
-                }
-            }
-        });
-        for (id, _, hint_text, _) in LOADERS.iter() {
-            if c.loader == *id {
-                hint(ui, hint_text);
-            }
-        }
-        if c.loader == crate::rustclient::LOADER {
-            label(ui, "Server to join (optional)");
-            field(ui, &mut c.server, "e.g. play.example.com:25565", w);
-            hint(ui, "Press Play and the launcher sets everything up (it builds the client once, a few minutes). Without a server, Stevenarella opens its own login screen, which cannot sign in with Microsoft.");
-        }
-        label(ui, "Game version");
-        let sel_text = if c.mc.is_empty() {
-            if snap.versions.is_empty() { "Loading versions…".to_string() } else { "Choose a version".to_string() }
-        } else {
-            c.mc.clone()
-        };
-        // the closed box shows the chosen version; clicking it opens the list below it
-        let (box_r, box_resp) = ui.allocate_exact_size(egui::vec2(w, 38.0), egui::Sense::click());
-        let pop_id = egui::Id::new("mc-version-popup");
-        {
-            let open = ui.memory(|m| m.is_popup_open(pop_id));
-            let hot = box_resp.hovered() || open;
-            let p = ui.painter();
-            p.rect_filled(box_r, 12.0, FIELD_BG());
-            p.rect_stroke(box_r, 12.0, egui::Stroke::new(1.0_f32, if open { VIOLET() } else if hot { line_hot() } else { LINE() }));
-            p.text(egui::pos2(box_r.left() + 14.0, box_r.center().y), egui::Align2::LEFT_CENTER, &sel_text, font_med(14.5), TEXT());
-            let c = egui::pos2(box_r.right() - 20.0, box_r.center().y);
-            let d = if open { -1.0 } else { 1.0 };
-            let st = egui::Stroke::new(1.8_f32, if hot { TEXT() } else { MUTED() });
-            p.line_segment([c + egui::vec2(-5.0, -2.5 * d), c + egui::vec2(0.0, 2.5 * d)], st);
-            p.line_segment([c + egui::vec2(0.0, 2.5 * d), c + egui::vec2(5.0, -2.5 * d)], st);
-        }
-        if box_resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            ui.memory_mut(|m| m.toggle_popup(pop_id));
-        }
-        // open upwards when there is no room below
-        let side = if box_r.bottom() + 340.0 > ctx.screen_rect().bottom() { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below };
-        egui::popup::popup_above_or_below_widget(ui, pop_id, &box_resp, side, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                ui.set_min_width(w - 20.0);
-                ui.horizontal(|ui| {
-                    let old = c.search.clone();
-                    let mut s = std::mem::take(&mut c.search);
-                    field(ui, &mut s, "Search versions…", w - 150.0);
-                    c.search = s;
-                    if old != c.search {
-                        search_changed = true;
+        let bed = crate::bedrock::is_bedrock(&c.loader);
+        // its own section, apart from the Java loaders, and never for developer projects
+        if c.bedrock && c.project.is_none() {
+            label(ui, "Edition");
+            ui.horizontal(|ui| {
+                for (is_bed, title) in [(false, "Java Edition"), (true, "Bedrock Edition")] {
+                    let on = bed == is_bed;
+                    if btn(ui, title, if on { Kind::Primary } else { Kind::Ghost }, true, egui::vec2(160.0, 38.0)).clicked() && !on {
+                        picked_edition = Some(is_bed);
                     }
-                    let o = c.snapshots;
-                    ui.checkbox(&mut c.snapshots, reg("Snapshots", 13.5));
-                    if o != c.snapshots {
-                        snap_changed = true;
-                    }
-                });
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().id_salt("vlist").max_height(230.0).show(ui, |ui| {
-                    if vis.is_empty() {
-                        let msg = if snap.versions.is_empty() {
-                            if snap.ver_err.is_empty() {
-                                "Loading versions…".to_string()
-                            } else {
-                                snap.ver_err.clone()
-                            }
-                        } else {
-                            "No matching versions".to_string()
-                        };
-                        ui.label(reg(msg, 13.0).color(MUTED()));
-                    }
-                    for (id, kind) in vis.iter().take(500) {
-                        let on = *id == c.mc;
-                        let text = if kind == "release" {
-                            reg(id.clone(), 14.0)
-                        } else {
-                            reg(format!("{}    {}", id, kind.trim_start_matches("old_")), 14.0)
-                        };
-                        let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| ui.selectable_label(on, text)).inner;
-                        if r.clicked() {
-                            if !on {
-                                picked_version = Some(id.clone());
-                            }
-                            ui.memory_mut(|m| m.close_popup());
-                        }
-                    }
-                });
-        });
-        if c.loader != "vanilla" {
-            label(ui, "Loader version");
-            let sel_text = if c.lv_loading {
-                "Loading…".to_string()
-            } else if c.lv.is_empty() {
-                "None available".to_string()
-            } else {
-                let l = &c.lv[c.lv_sel.min(c.lv.len() - 1)];
-                if l.recommended {
-                    format!("{} (recommended)", l.label)
-                } else {
-                    l.label.clone()
-                }
-            };
-            egui::ComboBox::from_id_salt("lv-combo").width(w).selected_text(reg(sel_text, 14.0)).show_ui(ui, |ui| {
-                let items: Vec<(usize, String)> = c
-                    .lv
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| (i, if l.recommended { format!("{} (recommended)", l.label) } else { l.label.clone() }))
-                    .collect();
-                for (i, t) in items {
-                    ui.selectable_value(&mut c.lv_sel, i, t);
                 }
             });
         }
-        label(ui, "Memory");
-        memory_picker(ui, &mut c.mem, w);
+        if !c.bedrock_err.is_empty() && c.project.is_none() {
+            hint(ui, &format!("Bedrock Edition is hidden because the ownership check failed: {} Reopen this window to try again.", c.bedrock_err));
+        }
+        if bed {
+            hint(ui, if cfg!(windows) {
+                "The latest Minecraft for Windows, installed and updated by the Microsoft Store. Sign in to the Store with the account that owns it. Mods can't be added."
+            } else {
+                "Runs the Android version through mcpelauncher. The first time, sign in with a Google account that has bought Minecraft on Google Play (a separate purchase from the Microsoft one). Mods can't be added."
+            });
+        } else {
+            label(ui, "Loader");
+            ui.horizontal_wrapped(|ui| {
+                for (id, title, _, off) in LOADERS.iter() {
+                    let on = c.loader == *id;
+                    let b = egui::Button::new(med(*title, 13.5).color(if on { TEXT() } else { MUTED() }))
+                        .fill(if on { alpha(VIOLET(), 0.2) } else { overlay(0.04) })
+                        .stroke(egui::Stroke::new(if on { 1.5_f32 } else { 1.0_f32 }, if on { VIOLET() } else { LINE() }))
+                        .rounding(18.0)
+                        .min_size(egui::vec2(0.0, 34.0));
+                    if ui.add_enabled(!*off, b).clicked() && !on {
+                        picked_loader = Some(id.to_string());
+                    }
+                }
+            });
+            for (id, _, hint_text, _) in LOADERS.iter() {
+                if c.loader == *id {
+                    hint(ui, hint_text);
+                }
+            }
+            if c.loader == crate::rustclient::LOADER {
+                label(ui, "Server to join (optional)");
+                field(ui, &mut c.server, "e.g. play.example.com:25565", w);
+                hint(ui, "Press Play and the launcher sets everything up (it builds the client once, a few minutes). Without a server, Stevenarella opens its own login screen, which cannot sign in with Microsoft.");
+            }
+            label(ui, "Game version");
+            let sel_text = if c.mc.is_empty() {
+                if snap.versions.is_empty() { "Loading versions…".to_string() } else { "Choose a version".to_string() }
+            } else {
+                c.mc.clone()
+            };
+            // the closed box shows the chosen version; clicking it opens the list below it
+            let (box_r, box_resp) = ui.allocate_exact_size(egui::vec2(w, 38.0), egui::Sense::click());
+            let pop_id = egui::Id::new("mc-version-popup");
+            {
+                let open = ui.memory(|m| m.is_popup_open(pop_id));
+                let hot = box_resp.hovered() || open;
+                let p = ui.painter();
+                p.rect_filled(box_r, 12.0, FIELD_BG());
+                p.rect_stroke(box_r, 12.0, egui::Stroke::new(1.0_f32, if open { VIOLET() } else if hot { line_hot() } else { LINE() }));
+                p.text(egui::pos2(box_r.left() + 14.0, box_r.center().y), egui::Align2::LEFT_CENTER, &sel_text, font_med(14.5), TEXT());
+                let c = egui::pos2(box_r.right() - 20.0, box_r.center().y);
+                let d = if open { -1.0 } else { 1.0 };
+                let st = egui::Stroke::new(1.8_f32, if hot { TEXT() } else { MUTED() });
+                p.line_segment([c + egui::vec2(-5.0, -2.5 * d), c + egui::vec2(0.0, 2.5 * d)], st);
+                p.line_segment([c + egui::vec2(0.0, 2.5 * d), c + egui::vec2(5.0, -2.5 * d)], st);
+            }
+            if box_resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.memory_mut(|m| m.toggle_popup(pop_id));
+            }
+            // open upwards when there is no room below
+            let side = if box_r.bottom() + 340.0 > ctx.screen_rect().bottom() { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below };
+            egui::popup::popup_above_or_below_widget(ui, pop_id, &box_resp, side, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                    ui.set_min_width(w - 20.0);
+                    ui.horizontal(|ui| {
+                        let old = c.search.clone();
+                        let mut s = std::mem::take(&mut c.search);
+                        field(ui, &mut s, "Search versions…", w - 150.0);
+                        c.search = s;
+                        if old != c.search {
+                            search_changed = true;
+                        }
+                        let o = c.snapshots;
+                        ui.checkbox(&mut c.snapshots, reg("Snapshots", 13.5));
+                        if o != c.snapshots {
+                            snap_changed = true;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().id_salt("vlist").max_height(230.0).show(ui, |ui| {
+                        if vis.is_empty() {
+                            let msg = if snap.versions.is_empty() {
+                                if snap.ver_err.is_empty() {
+                                    "Loading versions…".to_string()
+                                } else {
+                                    snap.ver_err.clone()
+                                }
+                            } else {
+                                "No matching versions".to_string()
+                            };
+                            ui.label(reg(msg, 13.0).color(MUTED()));
+                        }
+                        for (id, kind) in vis.iter().take(500) {
+                            let on = *id == c.mc;
+                            let text = if kind == "release" {
+                                reg(id.clone(), 14.0)
+                            } else {
+                                reg(format!("{}    {}", id, kind.trim_start_matches("old_")), 14.0)
+                            };
+                            let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| ui.selectable_label(on, text)).inner;
+                            if r.clicked() {
+                                if !on {
+                                    picked_version = Some(id.clone());
+                                }
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                        }
+                    });
+            });
+            if c.loader != "vanilla" {
+                label(ui, "Loader version");
+                let sel_text = if c.lv_loading {
+                    "Loading…".to_string()
+                } else if c.lv.is_empty() {
+                    "None available".to_string()
+                } else {
+                    let l = &c.lv[c.lv_sel.min(c.lv.len() - 1)];
+                    if l.recommended {
+                        format!("{} (recommended)", l.label)
+                    } else {
+                        l.label.clone()
+                    }
+                };
+                egui::ComboBox::from_id_salt("lv-combo").width(w).selected_text(reg(sel_text, 14.0)).show_ui(ui, |ui| {
+                    let items: Vec<(usize, String)> = c
+                        .lv
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| (i, if l.recommended { format!("{} (recommended)", l.label) } else { l.label.clone() }))
+                        .collect();
+                    for (i, t) in items {
+                        ui.selectable_value(&mut c.lv_sel, i, t);
+                    }
+                });
+            }
+            label(ui, "Memory");
+            memory_picker(ui, &mut c.mem, w);
+        }
         if !c.status.is_empty() {
             ui.label(reg(c.status.clone(), 12.5).color(MUTED()));
         }
-        let can = !c.submitting && !c.mc.is_empty() && (c.loader == "vanilla" || !c.lv.is_empty());
+        let java_ready = !c.mc.is_empty() && (c.loader == "vanilla" || !c.lv.is_empty());
+        let can = !c.submitting && (crate::bedrock::is_bedrock(&c.loader) || java_ready);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if btn(ui, "Create", Kind::Primary, can, egui::vec2(100.0, 42.0)).clicked() {
@@ -452,6 +510,11 @@ pub fn draw_create(cx: &mut Cx) {
         });
     });
 
+    match picked_edition {
+        Some(true) => c.pick_bedrock(),
+        Some(false) => c.pick_loader(h, "vanilla", &snap.versions),
+        None => {}
+    }
     if let Some(l) = picked_loader {
         c.pick_loader(h, &l, &snap.versions);
     }
@@ -499,7 +562,25 @@ pub fn draw_create(cx: &mut Cx) {
 /* Instance options                                                    */
 /* ------------------------------------------------------------------ */
 
+/// What the Updates part of the Options dialog knows (filled in by background checks).
+#[derive(Default, Clone)]
+struct UpdUi {
+    busy: bool,
+    checked: bool,
+    mods: Vec<crate::mods::ModUpdate>,
+    /// The loader version offered (id, label), when it differs from the one in use.
+    loader: Option<(String, String)>,
+    err: String,
+}
+
 pub struct EditState {
+    upd: std::sync::Arc<std::sync::Mutex<UpdUi>>,
+    auto: bool,
+    modded: bool,
+    has_loader: bool,
+    client: bool,
+    loader_name: String,
+    loader_version: String,
     id: String,
     name: String,
     jvm: String,
@@ -515,6 +596,13 @@ pub struct EditState {
 impl EditState {
     pub fn new(i: &InstView) -> EditState {
         EditState {
+            upd: Default::default(),
+            auto: !i.inst.auto_update_off,
+            modded: crate::mods::is_modded(&i.inst.loader),
+            has_loader: i.inst.loader != "vanilla" && !i.inst.loader.is_empty() && !crate::rustclient::is_rust_client(&i.inst.loader),
+            client: crate::blitzclient::is_client_instance(&i.inst),
+            loader_name: i.inst.loader.clone(),
+            loader_version: i.inst.loader_version.clone(),
             id: i.inst.id.clone(),
             name: i.inst.name.clone(),
             jvm: i.inst.jvm_args.clone(),
@@ -529,12 +617,64 @@ impl EditState {
     }
 }
 
+fn updates_section(ui: &mut Ui, e: &mut EditState, w: f32, check: &mut bool, update_mods_now: &mut bool, update_loader: &mut bool, auto_flip: &mut bool) {
+    label(ui, "Updates");
+    if e.client {
+        hint(ui, "The Blitz Client is kept up to date from the client-mods folder, so there is nothing to set here.");
+        return;
+    }
+    if !e.modded && !e.has_loader {
+        hint(ui, "This instance has no mod loader and no mods, so there is nothing to update. Pick a loader when you make an instance to use mods.");
+        return;
+    }
+    if e.modded {
+        if switch(ui, &mut e.auto, "Update mods automatically when I press Play") {
+            *auto_flip = true;
+        }
+        hint(ui, "Mods you installed with Blitz move to the version offered for this game version (the game version itself never changes). Mods you added by hand are left alone.");
+    }
+    let u = e.upd.lock().unwrap().clone();
+    ui.horizontal(|ui| {
+        if btn(ui, if u.busy { "Working…" } else { "Check for updates" }, Kind::Ghost, !u.busy, egui::vec2(180.0, 38.0)).clicked() {
+            *check = true;
+        }
+        if u.checked && !u.busy && u.err.is_empty() && u.mods.is_empty() && u.loader.is_none() {
+            ui.label(reg("Everything is up to date.", 13.5).color(GREEN()));
+        }
+    });
+    if !u.err.is_empty() {
+        ui.label(reg(u.err.clone(), 13.0).color(DANGER()));
+    }
+    if !u.mods.is_empty() {
+        ui.label(med(format!("{} mod update{} available", u.mods.len(), if u.mods.len() == 1 { "" } else { "s" }), 14.0));
+        egui::ScrollArea::vertical().max_height(140.0).id_salt("mod-updates").show(ui, |ui| {
+            for m in &u.mods {
+                let to = fit(ui, &format!("{}   {}  →  {}", m.title, if m.from.is_empty() { "?" } else { &m.from }, m.to), font_reg(13.0), w - 20.0);
+                ui.label(reg(to, 13.0).color(soft_text()));
+            }
+        });
+        if btn(ui, "Update all", Kind::Primary, !u.busy, egui::vec2(150.0, 38.0)).clicked() {
+            *update_mods_now = true;
+        }
+    }
+    if let Some((_, label_text)) = &u.loader {
+        ui.horizontal(|ui| {
+            ui.label(reg(format!("{} {}  →  {}", e.loader_name, e.loader_version, label_text), 13.5).color(soft_text()));
+            if btn_small(ui, "Update loader", Kind::Ghost, !u.busy, egui::vec2(130.0, 30.0)).clicked() {
+                *update_loader = true;
+            }
+        });
+    }
+    ui.add_space(4.0);
+}
+
 pub fn draw_edit(cx: &mut Cx) {
     let Some(mut e) = cx.st.edit.take() else { return };
     let (h, ctx) = (cx.h, cx.ctx);
     let mut close = escape(ctx);
     let mut save = false;
     let mut export_it = false;
+    let (mut check, mut update_mods_now, mut update_loader, mut auto_flip) = (false, false, false, false);
     dialog(ctx, "edit-dialog", 580.0, |ui| {
         let w = ui.available_width();
         ui.label(bold("Instance options", 20.0));
@@ -560,6 +700,7 @@ pub fn draw_edit(cx: &mut Cx) {
             ui.checkbox(&mut e.full, reg("Fullscreen", 13.5));
         });
         hint(ui, "Leave width and height empty for the game's default size.");
+        updates_section(ui, &mut e, w, &mut check, &mut update_mods_now, &mut update_loader, &mut auto_flip);
         label(ui, "Share this instance");
         ui.horizontal(|ui| {
             if btn(ui, "Export to a file", Kind::Ghost, true, egui::vec2(170.0, 38.0)).clicked() {
@@ -579,6 +720,85 @@ pub fn draw_edit(cx: &mut Cx) {
             });
         });
     });
+    if auto_flip {
+        let (id, on) = (e.id.clone(), e.auto);
+        h.spawn(move |h| {
+            h.report(h.app.set_auto_update(&id, on), if on { "Mods will update automatically" } else { "Automatic updates are off" });
+            h.refresh();
+        });
+    }
+    if check {
+        let (id, upd, modded, has_loader, cur) = (e.id.clone(), e.upd.clone(), e.modded, e.has_loader, e.loader_version.clone());
+        {
+            let mut u = upd.lock().unwrap();
+            u.busy = true;
+            u.err.clear();
+        }
+        h.spawn(move |h| {
+            let mods = if modded { h.app.check_mod_updates(&id) } else { Ok(Vec::new()) };
+            let loader = if has_loader { h.app.newer_loader(&id) } else { Ok(None) };
+            let mut u = upd.lock().unwrap();
+            u.busy = false;
+            u.checked = true;
+            u.loader = None;
+            match mods {
+                Ok(m) => u.mods = m,
+                Err(e) => {
+                    u.mods.clear();
+                    u.err = e.to_string();
+                }
+            }
+            match loader {
+                Ok(Some(l)) if l.id != cur => u.loader = Some((l.id.clone(), l.label.clone())),
+                Ok(_) => {}
+                Err(_) => {
+                    if u.err.is_empty() {
+                        u.err = "Could not check for a newer loader. Is the computer online?".into();
+                    }
+                }
+            }
+            h.repaint();
+        });
+    }
+    if update_mods_now {
+        let (id, upd) = (e.id.clone(), e.upd.clone());
+        let only: Vec<String> = upd.lock().unwrap().mods.iter().map(|m| m.project_id.clone()).collect();
+        upd.lock().unwrap().busy = true;
+        h.spawn(move |h| {
+            match h.app.update_mods(&id, &only) {
+                Ok(r) => {
+                    let msg = if r.updated.is_empty() { "Nothing needed updating".to_string() } else { format!("Updated {} mod{}", r.updated.len(), if r.updated.len() == 1 { "" } else { "s" }) };
+                    h.toast(msg, false);
+                    for f in &r.failed {
+                        h.toast(format!("Could not update {}", f), true);
+                    }
+                    let mut u = upd.lock().unwrap();
+                    u.mods.retain(|m| r.failed.iter().any(|f| f.starts_with(&m.title)));
+                }
+                Err(e) => h.toast(e.to_string(), true),
+            }
+            upd.lock().unwrap().busy = false;
+            h.refresh();
+            h.repaint();
+        });
+    }
+    if update_loader {
+        let (id, upd) = (e.id.clone(), e.upd.clone());
+        let target = upd.lock().unwrap().loader.clone();
+        if let Some((v, _)) = target {
+            h.spawn(move |h| {
+                match h.app.set_loader_version(&id, &v) {
+                    Ok(()) => {
+                        h.toast("Loader updated. Its files are fetched the next time you press Install or Play.", false);
+                        upd.lock().unwrap().loader = None;
+                    }
+                    Err(e) => h.toast(e.to_string(), true),
+                }
+                h.refresh();
+                h.repaint();
+            });
+        }
+    }
     if export_it {
         let (id, worlds) = (e.id.clone(), e.worlds);
         let file: String = e.name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();

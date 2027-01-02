@@ -634,6 +634,9 @@ impl App {
         if crate::rustclient::is_rust_client(&inst.loader) {
             return true;
         }
+        if crate::bedrock::is_bedrock(&inst.loader) {
+            return crate::bedrock::installed();
+        }
         fs::read_to_string(self.inst_dir(&inst.id).join("installed.txt")).map(|s| s.trim() == Self::install_stamp(inst)).unwrap_or(false)
     }
 
@@ -687,6 +690,11 @@ impl App {
         };
         if cfg!(target_os = "macos") {
             jvm.push("-XstartOnFirstThread".into());
+            // the dock shows this instance's logo and name instead of Java's
+            if let Some(p) = crate::windowicon::icon_file(self, inst) {
+                jvm.push(format!("-Xdock:icon={}", p.display()));
+            }
+            jvm.push(format!("-Xdock:name={}", inst.name));
         }
         let legacy = !vj.minecraft_arguments.is_empty();
         if legacy {
@@ -830,6 +838,8 @@ impl App {
         }
         // every connection the game opens or closes shows up in its console, with where it goes
         crate::connmon::watch(pid, run.clone());
+        // this instance's own logo in the taskbar (it takes the game a while to open its window)
+        crate::windowicon::apply_later(self, inst, pid, run.clone());
 
         let mut saved = inst.clone();
         saved.last_played = now_ms();
@@ -926,6 +936,14 @@ impl App {
                 app.run_rust_job(&inst, &run, play);
                 return;
             }
+            if crate::bedrock::is_bedrock(&inst.loader) {
+                app.run_bedrock_job(&inst, &run, play);
+                return;
+            }
+            if play {
+                // mods installed through Blitz move to the version offered for this game version (when switched on)
+                app.auto_update_mods(&inst, &run);
+            }
             let mut res = app.prepare(&inst, &run);
             if play {
                 if let Ok(plan) = res.as_mut() {
@@ -959,6 +977,11 @@ impl App {
 
     pub fn stop(&self, id: &str) {
         let run = self.run_for(id);
+        // Windows starts Bedrock, not Blitz, so there is no child process to kill
+        if run.status().state == "running" && self.load_instance(id).map(|i| crate::bedrock::is_bedrock(&i.loader)).unwrap_or(false) {
+            crate::bedrock::kill();
+            return;
+        }
         let mut g = run.child.lock().unwrap();
         if let Some(c) = g.as_mut() {
             run.inner.lock().unwrap().stopped = true;

@@ -71,6 +71,7 @@ impl App {
     /// Write an instance to `dest`. Returns how many bytes of game files went in.
     pub fn export_instance(&self, id: &str, dest: &Path, worlds: bool) -> Result<u64> {
         let inst = self.load_instance(id)?;
+        crate::bedrock::refuse_files(&inst)?;
         if self.run_for(id).status().state != "idle" {
             return Err(Error::new("Stop the game before exporting it."));
         }
@@ -138,6 +139,9 @@ impl App {
         let m = man.instance;
         if !word(&m.mc) || !word(&m.loader) || (m.loader != "vanilla" && !word(&m.loader_version)) {
             return Err(Error::new("That instance has a Minecraft version or loader Blitz cannot read."));
+        }
+        if crate::bedrock::is_bedrock(&m.loader) {
+            return Err(Error::new("Bedrock instances can't be imported."));
         }
         // 2) only trusted fields are taken over; nothing that changes how Java starts
         let mut name: String = m.name.trim().chars().filter(|c| !c.is_control()).take(60).collect();

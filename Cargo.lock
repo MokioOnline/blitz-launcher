@@ -352,6 +352,7 @@ dependencies = [
  "sha2",
  "tar",
  "ureq",
+ "x11rb",
  "zip",
 ]
 

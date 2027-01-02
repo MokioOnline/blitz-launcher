@@ -15,6 +15,7 @@ fn loader_colors(loader: &str) -> (egui::Color32, egui::Color32) {
         "forge" => (0xff3b5c, 0x6b1530),
         "neoforge" => (0xff7a3b, 0x6b2a15),
         "stevenarella" => (0xdea584, 0x5a3a24),
+        "bedrock" => (0x52a535, 0x1f4a17),
         _ => (0x4f7cff, 0x1d2a6e),
     };
     (rgb(a), rgb(b))
@@ -187,6 +188,7 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
             let bwid = ((inner - gap * 2.0) / 3.0).floor() - 1.0;
             let idle = st.state == "idle";
             let modable = crate::mods::is_modded(&i.inst.loader);
+            let bedrock = crate::bedrock::is_bedrock(&i.inst.loader);
             let sz = egui::vec2(bwid, 32.0);
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
             ui.horizontal(|ui| {
@@ -196,15 +198,16 @@ fn draw_card(ui: &mut Ui, cx: &Cx, i: &InstView, w: f32) -> Option<CardAction> {
                 if btn_small(ui, "Mods", Kind::Ghost, modable, sz).clicked() {
                     out = Some(CardAction::Mods(id.clone()));
                 }
-                if btn_small(ui, "Folder", Kind::Ghost, true, sz).clicked() {
+                // Bedrock's files belong to Windows: no folder, options or copies
+                if btn_small(ui, "Folder", Kind::Ghost, !bedrock, sz).clicked() {
                     out = Some(CardAction::Folder(id.clone()));
                 }
             });
             ui.horizontal(|ui| {
-                if btn_small(ui, "Options", Kind::Ghost, idle, sz).clicked() {
+                if btn_small(ui, "Options", Kind::Ghost, idle && !bedrock, sz).clicked() {
                     out = Some(CardAction::Options(i.clone()));
                 }
-                if btn_small(ui, "Duplicate", Kind::Ghost, idle, sz).clicked() {
+                if btn_small(ui, "Duplicate", Kind::Ghost, idle && !bedrock, sz).clicked() {
                     out = Some(CardAction::Duplicate(id.clone()));
                 }
                 if btn_small(ui, "Delete", Kind::Danger, true, sz).clicked() {
@@ -254,9 +257,14 @@ fn apply(cx: &mut Cx, a: CardAction) {
             Ok(())
         }),
         CardAction::Delete(id, name) => {
+            let bedrock = cx.snap.instances.iter().any(|i| i.inst.id == id && crate::bedrock::is_bedrock(&i.inst.loader));
             cx.st.confirm = Some(ConfirmDlg {
                 title: "Delete instance".into(),
-                msg: format!("Delete {:?} and all its worlds? This cannot be undone.", name),
+                msg: if bedrock {
+                    format!("Remove {:?} from Blitz? The game and its worlds stay on this PC.", name)
+                } else {
+                    format!("Delete {:?} and all its worlds? This cannot be undone.", name)
+                },
                 ok: "Delete".into(),
                 danger: true,
                 action: ConfirmAction::DeleteInstance(id),
